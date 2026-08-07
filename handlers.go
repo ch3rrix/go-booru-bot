@@ -88,9 +88,11 @@ func process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update
 		search, err := e621Client.SearchPosts(strings.Fields(query), 20, page)
 		if err != nil {
 			log.Printf("\nE621 QUERY ERROR: %v\n----------\n", err)
+			return
 		}
 		if len(search.Posts) == 0 {
 			log.Printf("\nE621 QUERY: no images found for query: %s\n----------\n", update.InlineQuery.Query)
+			return
 		} else {
 			for _, post := range search.Posts {
 				switch post.File.Ext {
