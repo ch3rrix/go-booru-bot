@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -51,4 +53,36 @@ func main() {
 	b.RegisterHandlerMatchFunc(matchFunc, echo_handler)
 
 	b.Start(ctx)
+}
+
+func main2() {
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Print("Enter your query: ")
+	query, err := reader.ReadString('\n')
+	if err != nil {
+		fmt.Errorf("Read error: %w", err)
+		return
+	}
+	db := NewDerpibooruClient()
+	search, err := db.SearchImages(query, 1, 5)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, image := range search.Images {
+		fmt.Printf("Full image URL: %s\n", image.Representations.Full)
+		if image.MimeType == "image/png" {
+			path, err := downloadImageToTmp(image.Representations.Thumb)
+			if err != nil {
+				fmt.Printf("error: %w", err)
+			}
+			displayPNG(path)
+		}
+		if image.MimeType == "image/jpg" || image.MimeType == "image/jpeg" {
+			path, err := downloadImageToTmp(image.Representations.Thumb)
+			if err != nil {
+				fmt.Printf("error: %w", err)
+			}
+			displayJPEG(path)
+		}
+	}
 }
