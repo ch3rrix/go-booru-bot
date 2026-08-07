@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -132,15 +131,14 @@ func (c *E621Client) SearchPosts(tags []string, limit int, page int) (*PostsResp
 		params.Add("page", fmt.Sprintf("%d", page))
 	}
 
+	params.Add("login", fmt.Sprintf("%s", E621_USENAME))
+	params.Add("api_key", fmt.Sprintf("%s", E621_API_KEY))
+
 	fullURL := fmt.Sprintf("%s?%s", endpoint, params.Encode())
 	req, err := http.NewRequest("GET", fullURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
-
-	auth := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "%s:%s", E621_USENAME, E621_API_KEY))
-	req.Header.Set("Authorization", "Basic "+auth)
-	req.Header.Set("User-Agent", c.UserAgent)
 
 	resp, err := c.Client.Do(req)
 	if err != nil {
