@@ -8,12 +8,9 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -71,63 +68,21 @@ func trimDescription(s string, max int) string {
 	return fmt.Sprintf("%s...\n", s[:max])
 }
 
-func downloadImageToTmp(fileURL string) (string, error) {
-	u, err := url.Parse(fileURL)
+func RemoteImageReader(fileURL string) (io.ReadCloser, error) {
+	req, err := http.NewRequest(http.MethodGet, fileURL, nil)
 	if err != nil {
-		return "", fmt.Errorf("parse url: %w", err)
+		return nil, err
 	}
-
-	base := filepath.Base(u.Path)
-	base = strings.TrimSpace(base)
-	if base == "" || base == "." || base == "/" {
-		return "", fmt.Errorf("url path has no filename: %q", u.Path)
-	}
-
-	destPath := filepath.Join(os.TempDir(), base)
-	tmpPath := destPath + ".part"
-
-	client := &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("new request %w", err)
+		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("http get %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("download failed: %s", resp.Status)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("http status: %s", resp.Status)
 	}
 
-	f, err := os.Create(tmpPath)
-	if err != nil {
-		return "", fmt.Errorf("Create tmp file: %w", err)
-	}
-
-	_, cpErr := io.Copy(f, resp.Body)
-	closeErr := f.Close()
-	if cpErr != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("write file: %w", cpErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("Close file: %w", closeErr)
-	}
-
-	if err := os.Rename(tmpPath, destPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("rename file: %w", err)
-	}
-	return destPath, nil
+	return resp.Body, nil
 }
 
 const chunkSize = 4096
@@ -182,29 +137,24 @@ func writeCommand(cmd map[string]string, payload []byte) {
 	fmt.Fprint(out, "\x1b\\")
 }
 
-func displayPNG(path string) error {
-	data, err := os.ReadFile(path)
+func displayPNG(data io.ReadCloser) error {
+	defer data.Close()
+	img, err := io.ReadAll(data)
 	if err != nil {
 		return err
 	}
-
 	writeChunked(map[string]string{
 		"a": "T",
 		"f": "100",
-	}, data)
+	}, img)
 
-	fmt.Println()
 	return nil
 }
 
-func displayJPEG(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 
-	img, err := jpeg.Decode(f)
+func displayJPEG(data io.ReadCloser) error {
+	defer data.Close()
+	img, err := jpeg.Decode(data)
 	if err != nil {
 		return err
 	}
@@ -220,8 +170,24 @@ func displayJPEG(path string) error {
 		"v": fmt.Sprintf("%d", height),
 	}, rgba.Pix)
 
-	fmt.Println()
 	return nil
+}
+
+func displayImage(image Image) {
+	if image.MimeType == "image/png" {
+		data, err := RemoteImageReader(image.Representations.Thumb)
+		if err != nil {
+			fmt.Printf("error: %w", err)
+		}
+		displayPNG(data)
+	}
+	if image.MimeType == "image/jpg" || image.MimeType == "image/jpeg" {
+		data, err := RemoteImageReader(image.Representations.Thumb)
+		if err != nil {
+			fmt.Printf("error: %w", err)
+		}
+		displayJPEG(data)
+	}
 }
 
 func toRGBA(img image.Image) *image.RGBA {

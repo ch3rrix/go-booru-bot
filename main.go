@@ -70,19 +70,7 @@ func main2() {
 	}
 	for _, image := range search.Images {
 		fmt.Printf("Full image URL: %s\n", image.Representations.Full)
-		if image.MimeType == "image/png" {
-			path, err := downloadImageToTmp(image.Representations.Thumb)
-			if err != nil {
-				fmt.Printf("error: %w", err)
-			}
-			displayPNG(path)
-		}
-		if image.MimeType == "image/jpg" || image.MimeType == "image/jpeg" {
-			path, err := downloadImageToTmp(image.Representations.Thumb)
-			if err != nil {
-				fmt.Printf("error: %w", err)
-			}
-			displayJPEG(path)
-		}
+		displayImage(image)
+		fmt.Println()
 	}
 }
