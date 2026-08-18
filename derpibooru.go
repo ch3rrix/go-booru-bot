@@ -11,6 +11,7 @@ import (
 )
 
 var DB_API_KEY = os.Getenv("DB_API_KEY")
+var USER_AGENT = "Go-Booru-Bot/1.0"
 
 type Image struct {
 	UploaderID          int       `json:"uploader_id"`
@@ -106,8 +107,7 @@ func (dbClient *DerpibooruClient) SearchImages(query string, page int, perPage i
 		return nil, fmt.Errorf("failed to create request: %v", err)
 	}
 
-	// request.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0")
-	request.Header.Set("User-Agent", "Go-Booru-Bot/1.0")
+	request.Header.Set("User-Agent", USER_AGENT)
 
 	response, err := dbClient.Client.Do(request)
 	if err != nil {
@@ -141,8 +141,7 @@ func (c *DerpibooruClient) getFeaturedImage() (*FeaturedResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ERROR: failed to create request: %v", err)
 	}
-	// request.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:143.0) Gecko/20100101 Firefox/143.0")
-	request.Header.Set("User-Agent", "Go-Booru-Bot/1.0")
+	request.Header.Set("User-Agent", USER_AGENT)
 
 	response, err := c.Client.Do(request)
 	if err != nil {
