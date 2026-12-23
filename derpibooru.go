@@ -85,7 +85,9 @@ type DerpibooruClient struct {
 func NewDerpibooruClient() *DerpibooruClient {
 	return &DerpibooruClient{
 		BaseURL: "https://derpibooru.org/api/v1/json",
-		Client:  &http.Client{},
+		Client: &http.Client{
+			Timeout: 30 * time.Second,
+		},
 	}
 }
 
