@@ -34,6 +34,7 @@ func main() {
 	b.RegisterHandlerMatchFunc(matchFeatured, featured_handler)
 
 	b.RegisterHandler(bot.HandlerTypeMessageText, "start", bot.MatchTypeCommand, start_handler)
+	b.RegisterHandler(bot.HandlerTypeMessageText, "trending", bot.MatchTypeCommand, trending_handler)
 	b.RegisterHandlerMatchFunc(matchFunc, echo_handler)
 
 	b.Start(ctx)

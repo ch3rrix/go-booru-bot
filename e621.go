@@ -14,6 +14,9 @@ import (
 var E621_USENAME = os.Getenv("E621_USERNAME")
 var E621_API_KEY = os.Getenv("E621_API_KEY")
 
+// e621 asks for a contact in the User-Agent
+const E621_USER_AGENT = "Go-Booru-Bot/1.0 (by ch3rrix on e621.net)"
+
 // Post represents a single e621 post, as returned with mode=extended
 type Post struct {
 	ID        int    `json:"id"`

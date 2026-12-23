@@ -65,6 +65,7 @@ type Image struct {
 		Medium     string `json:"medium"`
 		Large      string `json:"large"`
 		Tall       string `json:"tall"`
+		Mp4        string `json:"mp4"` // only for GIFs
 	} `json:"representations"`
 	OrigSize int `json:"orig_size"`
 }
@@ -92,14 +93,26 @@ func NewDerpibooruClient() *DerpibooruClient {
 }
 
 func (dbClient *DerpibooruClient) SearchImages(query string, page int, perPage int) (*SearchResponse, error) {
-	u, err := url.Parse(dbClient.BaseURL + "/search")
-	if err != nil {
-		return nil, fmt.Errorf("ERROR (client.SearchImages): failed to parse URL: %v", err)
-	}
-
 	params := url.Values{}
 	params.Set("q", query)
 	params.Set("page", strconv.Itoa(page))
+	return dbClient.search(params, perPage)
+}
+
+// TrendingImages returns the best rated images of the last days, like "Trending" on the site's front page.
+func (dbClient *DerpibooruClient) TrendingImages(count int) (*SearchResponse, error) {
+	params := url.Values{}
+	params.Set("q", "first_seen_at.gt:3 days ago, -mime_type:image/svg+xml")
+	params.Set("sf", "wilson_score")
+	params.Set("sd", "desc")
+	return dbClient.search(params, count)
+}
+
+func (dbClient *DerpibooruClient) search(params url.Values, perPage int) (*SearchResponse, error) {
+	u, err := url.Parse(dbClient.BaseURL + "/search")
+	if err != nil {
+		return nil, fmt.Errorf("ERROR (client.search): failed to parse URL: %v", err)
+	}
 	params.Set("key", DB_API_KEY)
 	params.Set("per_page", strconv.Itoa(perPage))
 	u.RawQuery = params.Encode()

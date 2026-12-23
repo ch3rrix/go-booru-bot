@@ -12,6 +12,7 @@ This is a straightforward Telegram bot for sending images from **derpibooru.org*
 
 * **Inline Queries**: Search for images by typing `@go-booru-bot [db|e621] [your query]`.
 * **/featured Command**: Use this command to quickly view the most popular or "featured" images from derpibooru.org.
+* **/trending Command**: Shows trending posts from both sites, each in its own carousel. e621 posts are limited to the "safe" rating, see `trendingE621Tags` in `trending.go`.
 
 ---
 
