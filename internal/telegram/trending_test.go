@@ -4,87 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
-
-	"go-booru-bot/internal/derpibooru"
-	"go-booru-bot/internal/e621"
 )
-
-// fakeWeb replaces http.DefaultTransport, so nothing here touches the network.
-type fakeWeb struct {
-	mu       sync.Mutex
-	site     func(*http.Request) (int, string) // answers every non-Telegram request
-	siteHits int
-	refuse   string // Telegram refuses messages with this URL, e.g. because the file is missing
-	telegram []telegramCall
-}
-
-type telegramCall struct {
-	method string
-	params map[string][]string
-}
-
-func (f *fakeWeb) RoundTrip(r *http.Request) (*http.Response, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	status, body := http.StatusOK, `{"ok":true,"result":{}}`
-	if r.URL.Host == "api.telegram.org" {
-		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			return nil, err
-		}
-		f.telegram = append(f.telegram, telegramCall{method, r.MultipartForm.Value})
-		if f.refuse != "" && strings.Contains(r.FormValue("rich_message"), f.refuse) {
-			status, body = http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}`
-		}
-	} else {
-		f.siteHits++
-		status, body = f.site(r)
-	}
-	return &http.Response{
-		StatusCode: status,
-		Status:     http.StatusText(status),
-		Header:     http.Header{},
-		Body:       io.NopCloser(strings.NewReader(body)),
-		Request:    r,
-	}, nil
-}
-
-func setup(t *testing.T, site func(*http.Request) (int, string)) (*fakeWeb, *bot.Bot) {
-	t.Helper()
-	web := &fakeWeb{site: site}
-	original := http.DefaultTransport
-	http.DefaultTransport = web
-	t.Cleanup(func() { http.DefaultTransport = original })
-
-	b, err := bot.New("test-token", bot.WithSkipGetMe())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return web, b
-}
-
-func newTestHandlers() *handlers {
-	return newHandlers(derpibooru.NewClient(""), e621.NewClient("", ""))
-}
-
-func message(text string) *models.Update {
-	return &models.Update{Message: &models.Message{
-		Text: text,
-		From: &models.User{FirstName: "Ann-Marie", Username: "ann"},
-	}}
-}
 
 // trendingSites answers like both sites do. A site in broken answers with an error.
 func trendingSites(t *testing.T, broken ...string) func(*http.Request) (int, string) {
@@ -176,8 +104,7 @@ const (
 )
 
 func TestTrending(t *testing.T) {
-	h := newTestHandlers()
-	web, b := setup(t, trendingSites(t))
+	web, b, h := setup(t, trendingSites(t))
 
 	h.trending_handler(context.Background(), b, message("/trending"))
 
@@ -213,8 +140,7 @@ func TestTrending(t *testing.T) {
 }
 
 func TestTrendingWithRefusedFile(t *testing.T) {
-	h := newTestHandlers()
-	web, b := setup(t, trendingSites(t))
+	web, b, h := setup(t, trendingSites(t))
 	web.refuse = "https://derpicdn.net/3/full.mp4"
 
 	h.trending_handler(context.Background(), b, message("/trending"))
@@ -236,8 +162,7 @@ func TestTrendingWithRefusedFile(t *testing.T) {
 
 func TestTrendingWithBrokenSites(t *testing.T) {
 	for _, tt := range []struct{ broken, want string }{{"e621.net", dbSlides}, {"derpibooru.org", e621Slides}} {
-		h := newTestHandlers()
-		web, b := setup(t, trendingSites(t, tt.broken))
+		web, b, h := setup(t, trendingSites(t, tt.broken))
 		h.trending_handler(context.Background(), b, message("/trending"))
 		if sent := richMessages(t, web); len(sent) != 1 || slides(sent[0]) != tt.want || strings.Count(sent[0], "<h3>") != 1 {
 			t.Errorf("without %s: %q", tt.broken, sent)
@@ -247,8 +172,7 @@ func TestTrendingWithBrokenSites(t *testing.T) {
 		}
 	}
 
-	h := newTestHandlers()
-	web, b := setup(t, trendingSites(t, "e621.net", "derpibooru.org"))
+	web, b, h := setup(t, trendingSites(t, "e621.net", "derpibooru.org"))
 	h.trending_handler(context.Background(), b, message("/trending"))
 	if last := web.telegram[len(web.telegram)-1]; last.method != "sendMessage" {
 		t.Errorf("without both sites: %+v", last)

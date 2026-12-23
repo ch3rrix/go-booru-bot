@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image search</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* Telegram sets the --tg-theme-* colours to match the user's theme */
+  :root {
+    color-scheme: light dark;
+    --bg: var(--tg-theme-bg-color, light-dark(#fff, #17212b));
+    --field: var(--tg-theme-secondary-bg-color, light-dark(#f0f2f5, #232e3c));
+    --text: var(--tg-theme-text-color, light-dark(#111, #f5f5f5));
+    --hint: var(--tg-theme-hint-color, light-dark(#65707a, #8b9aa8));
+    --button: var(--tg-theme-button-color, #2481cc);
+    --button-text: var(--tg-theme-button-text-color, #fff);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, sans-serif; }
+  button, input { font: inherit; color: inherit; border: 0; }
+  button { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--button); outline-offset: 2px; }
+
+  #search { position: sticky; top: 0; z-index: 1; display: grid; gap: 8px; padding: 12px; background: var(--bg); }
+  #sites { display: flex; padding: 3px; border-radius: 10px; background: var(--field); }
+  #sites label { flex: 1; }
+  #sites input { position: absolute; opacity: 0; }
+  #sites span { display: block; padding: 6px; border-radius: 8px; text-align: center; }
+  #sites :checked + span { background: var(--button); color: var(--button-text); }
+  #sites :focus-visible + span { outline: 2px solid var(--button); outline-offset: 2px; }
+  #query { width: 100%; padding: 10px 12px; border-radius: 10px; background: var(--field); }
+  #query::placeholder { color: var(--hint); opacity: 1; }
+
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; padding: 0 12px; }
+  #grid button { position: relative; aspect-ratio: 1; padding: 0; overflow: hidden; border-radius: 6px; background: var(--field); scroll-margin: 124px 0 12px; }
+  #grid img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  #grid .video::after { content: "▶"; position: absolute; right: 6px; bottom: 4px; color: #fff; text-shadow: 0 0 4px #000; }
+  #status { padding: 24px 16px; text-align: center; color: var(--hint); overflow-wrap: anywhere; }
+
+  .main { padding: 10px 20px; border-radius: 10px; background: var(--button); color: var(--button-text); }
+  .plain { padding: 10px 20px; border-radius: 10px; background: var(--field); }
+  #retry { display: block; margin: 0 auto 24px; }
+
+  html:has(#preview[open]) { overflow: hidden; }
+  #preview { width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; background: var(--bg); color: var(--text); }
+  #preview[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  #media { display: grid; place-items: center; min-height: 0; padding: 12px 12px 0; touch-action: pinch-zoom; user-select: none; }
+  #media > * { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; border-radius: 8px; }
+  #details { padding: 12px; }
+  #details p { margin: 0 0 12px; text-align: center; color: var(--hint); overflow-wrap: anywhere; }
+  #actions { display: flex; gap: 8px; }
+  #actions .main { flex: 1; }
+</style>
+</head>
+<body>
+<form id="search" role="search">
+  <div id="sites" role="radiogroup" aria-label="Site">
+    <label><input type="radio" name="site" value="db" checked><span>Derpibooru</span></label>
+    <label><input type="radio" name="site" value="e621"><span>e621</span></label>
+  </div>
+  <input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search">
+</form>
+<main>
+  <div id="grid"></div>
+  <p id="status" role="status"></p>
+  <button id="retry" class="plain" hidden>Try again</button>
+</main>
+<dialog id="preview" aria-label="Preview">
+  <div id="media"></div>
+  <div id="details">
+    <p id="caption"></p>
+    <div id="actions">
+      <button id="back" class="plain">Back</button>
+      <button id="send" class="main">Send</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+
+const tg = window.Telegram?.WebApp;
+const $ = id => document.getElementById(id);
+const PER_PAGE = 50;
+
+// This page is public: never put API keys here.
+// Each site's parse() keeps only the files the bot can send, see handlers.go.
+const sites = {
+  db: {
+    placeholder: 'Tags with commas: pinkie pie, solo',
+    url: (query, page) => 'https://derpibooru.org/api/v1/json/search?' + new URLSearchParams({
+      q: `(${query}), (mime_type:image/png || mime_type:image/jpeg)`,
+      page,
+      per_page: PER_PAGE,
+    }),
+    parse: data => ({
+      found: data.images.length,
+      posts: data.images.map(image => ({
+        id: image.id,
+        thumb: image.representations.thumb,
+        image: image.representations.large,
+        artists: image.tags.filter(tag => tag.startsWith('artist:')).map(tag => tag.slice(7)),
+      })),
+    }),
+  },
+  e621: {
+    placeholder: 'Tags with spaces: fox solo',
+    url: (query, page) => 'https://e621.net/posts.json?' + new URLSearchParams({
+      tags: `${query} -type:gif -type:swf`,
+      page,
+      limit: PER_PAGE,
+      mode: 'extended',
+      _client: 'Go-Booru-Bot/1.0 (by ch3rrix on e621.net)', // browsers can't set a User-Agent
+    }),
+    parse: data => ({
+      found: data.length,
+      posts: data.map(post => {
+        const { meta, original, preview, sample, video } = post.files;
+        const isVideo = ['mp4', 'webm'].includes(meta.ext);
+        const mp4 = [
+          video?.samples['480p'], video?.samples['720p'], video?.samples['1080p'], video?.variants.mp4, original,
+        ].map(file => file?.url).find(url => url?.endsWith('.mp4'));
+        return {
+          id: post.id,
+          thumb: preview.jpg,
+          image: sample.jpg ?? original.url,
+          video: isVideo ? mp4 : undefined,
+          artists: post.tags.artist,
+          usable: original.url && (!isVideo || mp4), // deleted posts have no files
+        };
+      }).filter(post => post.usable),
+    }),
+  },
+};
+
+let site = 'db';
+let query = '';
+let page = 1;
+let finished = true;
+let request = null; // the running request, if any
+let posts = [];     // the results, in the same order as in the grid
+let shown = null;   // the post in the preview
+
+function setStatus(text, canRetry = false) {
+  $('status').textContent = text;
+  $('retry').hidden = !canRetry;
+}
+
+function search() {
+  clearTimeout(typing);
+  request?.abort();
+  request = null;
+  site = document.querySelector('[name=site]:checked').value;
+  query = $('query').value.trim();
+  page = 1;
+  posts = [];
+  finished = !query;
+  $('query').placeholder = sites[site].placeholder;
+  $('grid').replaceChildren();
+  setStatus(query ? '' : 'Search for something to see images here.');
+  loadMore();
+}
+
+async function loadMore() {
+  if (request || finished) return;
+  const current = request = new AbortController();
+  setStatus('Loading…');
+  try {
+    const response = await fetch(sites[site].url(query, page), { signal: current.signal });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || data.message || `The site answered with error ${response.status}.`);
+    }
+    const { found, posts: loaded } = sites[site].parse(data);
+    if (current.signal.aborted) return;
+    for (const post of loaded) post.site = site;
+    posts.push(...loaded);
+    $('grid').append(...loaded.map(thumbnail));
+    page++;
+    finished = found === 0;
+    setStatus(finished ? ($('grid').childElementCount ? 'No more images.' : 'Nothing found. Try other tags.') : '');
+  } catch (error) {
+    if (current.signal.aborted) return;
+    console.error(error);
+    // fetch() reports connection problems as TypeError, with a different text in every browser
+    setStatus(error instanceof TypeError ? 'Could not load images. Check your connection.' : error.message, true);
+    return;
+  } finally {
+    if (request === current) request = null;
+  }
+  if (nearEnd()) loadMore(); // the page did not fill the screen
+}
+
+function nearEnd() {
+  return $('status').getBoundingClientRect().top < innerHeight + 600;
+}
+
+function thumbnail(post) {
+  const button = document.createElement('button');
+  const image = document.createElement('img');
+  image.src = post.thumb;
+  image.loading = 'lazy';
+  image.alt = `Image ${post.id}${post.artists.length ? ' by ' + post.artists.join(', ') : ''}`;
+  button.classList.toggle('video', Boolean(post.video));
+  button.append(image);
+  button.onclick = () => openPreview(post);
+  return button;
+}
+
+function showPost(post) {
+  shown = post;
+  const media = document.createElement(post.video ? 'video' : 'img');
+  if (post.video) {
+    Object.assign(media, { src: post.video, poster: post.image, controls: true, loop: true, muted: true, autoplay: true, playsInline: true });
+  } else {
+    Object.assign(media, { src: post.image, alt: `Image ${post.id}`, draggable: false });
+  }
+  $('media').replaceChildren(media);
+  $('caption').textContent = post.artists.length ? `Artist: ${post.artists.join(', ')}` : 'Unknown artist';
+
+  const next = neighbour(1);
+  if (next && !next.video) new Image().src = next.image; // so that it shows at once
+  if (posts.length - posts.indexOf(post) <= 5) loadMore();
+}
+
+function neighbour(step) {
+  const index = posts.indexOf(shown);
+  return index < 0 ? undefined : posts[index + step];
+}
+
+function openPreview(post) {
+  showPost(post);
+  $('preview').showModal();
+  $('send').focus();
+  // Telegram's own swipe down would minimise the whole app
+  if (tg?.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
+  if (tg?.isVersionAtLeast('6.1')) tg.BackButton.show();
+}
+
+function closePreview() {
+  $('preview').close();
+}
+
+$('preview').addEventListener('close', () => {
+  swipe = null;
+  $('media').replaceChildren(); // stops the video
+  $('grid').children[posts.indexOf(shown)]?.focus(); // scrolls to the last viewed result
+  if (tg?.isVersionAtLeast('7.7')) tg.enableVerticalSwipes();
+  if (tg?.isVersionAtLeast('6.1')) tg.BackButton.hide();
+});
+
+$('send').onclick = () => {
+  try {
+    // Types this into the chat; the bot answers with exactly this image
+    tg.switchInlineQuery(`${shown.site} id:${shown.id}`);
+  } catch (error) {
+    console.error(error);
+    $('caption').textContent = 'To send images, open this page from the bot in a chat.';
+  }
+};
+
+// Swiping in the preview: sideways for the next or previous result, up or down to close
+const SWIPE_START = 10;    // px, less than this is a tap
+const SWIPE_DISTANCE = 70; // px, this far always counts
+const SWIPE_SPEED = 0.4;   // px/ms, for quick flicks
+const VIDEO_CONTROLS = 72; // px at the bottom of a video, where its own timeline is
+let swipe = null;
+let animating = false;
+
+const zoomedIn = () => visualViewport.scale > 1.05;
+
+const offsetStyle = (axis, offset) => ({
+  transform: `translate${axis}(${offset}px)`,
+  opacity: axis === 'Y' ? Math.max(0, 1 - Math.abs(offset) / 400) : 1,
+});
+
+function slideMedia(axis, from, to) {
+  const media = $('media').firstElementChild;
+  Object.assign(media.style, offsetStyle(axis, to));
+  const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 150;
+  return media.animate([offsetStyle(axis, from), offsetStyle(axis, to)], { duration, easing: 'ease-out' }).finished;
+}
+
+function startSwipe(event) {
+  if (!event.isPrimary) return endSwipe(false); // a second finger: this is a pinch
+  if (event.button || animating || zoomedIn()) return;
+  if (event.target.matches('video') && event.clientY > event.target.getBoundingClientRect().bottom - VIDEO_CONTROLS) return;
+  swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(), axis: null, distance: 0, offset: 0 };
+}
+
+function moveSwipe(event) {
+  if (event.pointerId !== swipe?.id) return;
+  const x = event.clientX - swipe.x;
+  const y = event.clientY - swipe.y;
+  if (!swipe.axis) {
+    if (Math.max(Math.abs(x), Math.abs(y)) < SWIPE_START) return;
+    swipe.axis = Math.abs(x) > Math.abs(y) ? 'X' : 'Y';
+    $('media').setPointerCapture(event.pointerId);
+  }
+  swipe.distance = swipe.axis === 'X' ? x : y;
+  // Resist when there is nothing in that direction
+  const blocked = swipe.axis === 'X' && !neighbour(x < 0 ? 1 : -1);
+  swipe.offset = blocked ? x * 0.3 : swipe.distance;
+  Object.assign($('media').firstElementChild.style, offsetStyle(swipe.axis, swipe.offset));
+}
+
+async function endSwipe(completed) {
+  if (!swipe?.axis) {
+    swipe = null;
+    return;
+  }
+  const { axis, distance, offset, time } = swipe;
+  swipe = null;
+  const length = Math.abs(distance);
+  const counts = completed
+    && (length > SWIPE_DISTANCE || (length > 25 && length / (performance.now() - time) > SWIPE_SPEED));
+  const next = axis === 'X' && counts ? neighbour(distance < 0 ? 1 : -1) : undefined;
+  const closes = axis === 'Y' && counts;
+  const edge = Math.sign(distance) * (axis === 'X' ? innerWidth : innerHeight / 2);
+
+  animating = true;
+  try {
+    await slideMedia(axis, offset, next || closes ? edge : 0);
+    if (!$('preview').open) return; // closed with a button in the meantime
+    if (closes) closePreview();
+    if (next) {
+      showPost(next);
+      await slideMedia('X', -edge, 0);
+    }
+  } finally {
+    animating = false;
+  }
+}
+
+$('media').addEventListener('pointerdown', startSwipe);
+$('media').addEventListener('pointermove', moveSwipe);
+$('media').addEventListener('pointerup', event => event.pointerId === swipe?.id && endSwipe(true));
+$('media').addEventListener('pointercancel', event => event.pointerId === swipe?.id && endSwipe(false));
+// While zoomed in, one finger moves around the image
+visualViewport.addEventListener('resize', () => { $('media').style.touchAction = zoomedIn() ? 'auto' : ''; });
+
+let typing;
+$('query').addEventListener('input', () => {
+  clearTimeout(typing);
+  typing = setTimeout(search, 600);
+});
+$('search').addEventListener('submit', event => {
+  event.preventDefault();
+  $('query').blur(); // hides the phone's keyboard
+  search();
+});
+$('sites').addEventListener('change', search);
+$('retry').onclick = loadMore;
+$('back').onclick = closePreview;
+new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting && $('retry').hidden) loadMore();
+}, { rootMargin: '600px' }).observe($('status'));
+
+if (tg) {
+  tg.ready();
+  tg.expand();
+  if (tg.isVersionAtLeast('6.1')) tg.BackButton.onClick(closePreview);
+}
+search();
+</script>
+</body>
+</html>

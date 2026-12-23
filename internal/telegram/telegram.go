@@ -17,18 +17,19 @@ import (
 type handlers struct {
 	derpibooru *derpibooru.Client
 	e621       *e621.Client
+	webappURL  string // address of the page in webapp/. Without it, the inline mode has no search button
 
 	inlineDebouncer *Debouncer // a new query has to cancel the user's previous one
 	trendingCache   trendingCache
 }
 
-func newHandlers(dbClient *derpibooru.Client, e621Client *e621.Client) *handlers {
-	return &handlers{derpibooru: dbClient, e621: e621Client, inlineDebouncer: NewDebouncer()}
+func newHandlers(webappURL string, dbClient *derpibooru.Client, e621Client *e621.Client) *handlers {
+	return &handlers{derpibooru: dbClient, e621: e621Client, webappURL: webappURL, inlineDebouncer: NewDebouncer()}
 }
 
 // New connects to Telegram and registers all handlers. Call Start on the result to run the bot.
-func New(token string, dbClient *derpibooru.Client, e621Client *e621.Client) (*bot.Bot, error) {
-	h := newHandlers(dbClient, e621Client)
+func New(token, webappURL string, dbClient *derpibooru.Client, e621Client *e621.Client) (*bot.Bot, error) {
+	h := newHandlers(webappURL, dbClient, e621Client)
 
 	b, err := bot.New(token,
 		bot.WithDefaultHandler(h.inline_handler),
@@ -38,6 +39,10 @@ func New(token string, dbClient *derpibooru.Client, e621Client *e621.Client) (*b
 	)
 	if err != nil {
 		return nil, err
+	}
+
+	if webappURL != "" && !strings.HasPrefix(webappURL, "https://") {
+		log.Printf("\nWEBAPP_URL must start with https://, the search button is off\n----------\n")
 	}
 
 	b.RegisterHandlerMatchFunc(matchFeatured, h.featured_handler)

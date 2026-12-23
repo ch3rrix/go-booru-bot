@@ -46,6 +46,21 @@ go build ./cmd/go-booru-bot   # build the bot as a single file
 
 ---
 
+### Image search page
+
+`webapp/index.html` is a Telegram Mini App for searching, previewing and sending images. The bot shows an "Open image search" button above its inline results when `WEBAPP_URL` is set in `.env`:
+
+```
+WEBAPP_URL=https://<user>.github.io/go-booru-bot/webapp/
+```
+
+* **Locally**: `python3 -m http.server 8080 --bind 127.0.0.1 --directory webapp`, then open http://localhost:8080. Searching and previewing work in a browser. Telegram only opens `https://` addresses, so sending needs a public one.
+* **GitHub Pages**: in the repository settings, open Pages, choose "Deploy from a branch" and the `/ (root)` folder.
+
+The page is public, so never put API keys in it.
+
+---
+
 ### Current status
 
 * Recently I've updated the e621 API (login api key handling).

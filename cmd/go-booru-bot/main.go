@@ -20,6 +20,7 @@ func main() {
 
 	b, err := telegram.New(
 		os.Getenv("TG_BOT_TOKEN"),
+		os.Getenv("WEBAPP_URL"),
 		derpibooru.NewClient(os.Getenv("DB_API_KEY")),
 		e621.NewClient(os.Getenv("E621_USERNAME"), os.Getenv("E621_API_KEY")),
 	)

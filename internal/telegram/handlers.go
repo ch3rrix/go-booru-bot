@@ -12,6 +12,9 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
+// Telegram does not accept larger photos in inline results
+const maxPhotoSize = 5_000_000
+
 func echo_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:    update.Message.Chat.ID,
@@ -84,12 +87,10 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 
 	log.Printf("\n@%s: %s\n-----------", update.InlineQuery.From.Username, query)
 
+	nextOffset := "" // tells Telegram there is nothing more to load
 	var results []*models.InlineQueryResultPhoto
 	var videoResults []*models.InlineQueryResultVideo
-	if q, ok := strings.CutPrefix(query, "e621"); ok { // e621
-		if q == "" {
-			return
-		}
+	if q, ok := strings.CutPrefix(query, "e621"); ok && q != "" { // e621
 		query = q
 		posts, err := h.e621.SearchPosts(strings.Fields(query), 20, page)
 		if err != nil {
@@ -98,8 +99,8 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 		}
 		if len(posts) == 0 {
 			log.Printf("\nE621 QUERY: no images found for query: %s\n----------\n", update.InlineQuery.Query)
-			return
 		} else {
+			nextOffset = strconv.Itoa(page + 1)
 			for _, post := range posts {
 				if post.Files.Original.URL == "" {
 					continue // no file to show, e.g. a deleted post
@@ -107,9 +108,13 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 				post.Description = trimDescription(post.Description, 100)
 				switch post.Files.Meta.Ext {
 				case "png", "jpg", "jpeg", "webp":
+					photoURL := post.Files.Original.URL
+					if post.Files.Meta.Size > maxPhotoSize && post.Files.Sample.JPG != "" {
+						photoURL = post.Files.Sample.JPG
+					}
 					results = append(results, &models.InlineQueryResultPhoto{
 						ID:           strconv.Itoa(post.ID),
-						PhotoURL:     post.Files.Original.URL,
+						PhotoURL:     photoURL,
 						ThumbnailURL: post.Files.Preview.JPG,
 						Caption: mdParse(post.Description) +
 							fmt.Sprintf("\n\n[View on e621](https://e621.net/posts/%d)", post.ID),
@@ -123,10 +128,7 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 				}
 			}
 		}
-	} else if q, ok := strings.CutPrefix(query, "db"); ok { // Derpibooru
-		if q == "" {
-			return
-		}
+	} else if q, ok := strings.CutPrefix(query, "db"); ok && q != "" { // Derpibooru
 		query = q
 		search, err := h.derpibooru.SearchImages(query, page, 20)
 		if err != nil {
@@ -136,15 +138,20 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 
 		if len(search.Images) == 0 {
 			log.Printf("DB QUERY: no images found for query: %s\n----------\n", update.InlineQuery.Query)
-			return
+		} else {
+			nextOffset = strconv.Itoa(page + 1)
 		}
 		for _, image := range search.Images {
 			image.Description = trimDescription(image.Description, 100)
 			switch image.MimeType {
 			case "image/jpeg", "image/jpg", "image/png", "image/webp":
+				photoURL := image.Representations.Full
+				if image.Size > maxPhotoSize && image.Representations.Large != "" {
+					photoURL = image.Representations.Large
+				}
 				results = append(results, &models.InlineQueryResultPhoto{
 					ID:           strconv.Itoa(image.ID),
-					PhotoURL:     image.Representations.Full,
+					PhotoURL:     photoURL,
 					ThumbnailURL: image.Representations.Thumb,
 					Caption:      mdParse(image.Description) + fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", image.ID),
 					ParseMode:    models.ParseModeMarkdown,
@@ -153,8 +160,6 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 			} // switch
 		} // for
 		/* Derpibooru */
-	} else {
-		return
 	}
 
 	var inline []models.InlineQueryResult
@@ -165,7 +170,13 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 		inline = append(inline, result)
 	}
 
-	nextOffset := strconv.Itoa(page + 1)
+	var button *models.InlineQueryResultsButton
+	if strings.HasPrefix(h.webappURL, "https://") { // Telegram refuses anything else
+		button = &models.InlineQueryResultsButton{
+			Text:   "Open image search",
+			WebApp: &models.WebAppInfo{URL: h.webappURL},
+		}
+	}
 
 	_, err := b.AnswerInlineQuery(ctx, &bot.AnswerInlineQueryParams{
 		InlineQueryID: update.InlineQuery.ID, /*+ bot.RandomString(6)*/
@@ -173,6 +184,7 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 		IsPersonal:    *bot.True(),
 		CacheTime:     10,
 		NextOffset:    nextOffset,
+		Button:        button,
 	})
 	if err != nil {
 		log.Printf("\nANSWER INLINE QUERY ERROR: %v\n----------\n", err)
