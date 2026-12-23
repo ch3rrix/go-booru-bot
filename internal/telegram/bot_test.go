@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,7 @@ type fakeWeb struct {
 	mu       sync.Mutex
 	site     func(*http.Request) (int, string) // answers every non-Telegram request
 	siteHits int
-	refuse   string // Telegram refuses messages with this URL, e.g. because the file is missing
+	refuse   string // Telegram refuses to send this URL, e.g. because the file is missing
 	telegram []telegramCall
 }
 
@@ -47,7 +48,8 @@ func (f *fakeWeb) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		f.telegram = append(f.telegram, telegramCall{method, r.MultipartForm.Value})
-		if f.refuse != "" && strings.Contains(r.FormValue("rich_message"), f.refuse) {
+		if f.refuse != "" && (r.FormValue("animation") == f.refuse ||
+			strings.Contains(r.FormValue("rich_message"), f.refuse)) {
 			status, body = http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}`
 		}
 	} else {
@@ -223,6 +225,43 @@ func TestFeaturedCaption(t *testing.T) {
 	h.featured_handler(context.Background(), b, message("/featured"))
 
 	checkMarkdownV2(t, web.onlyCall(t, "sendPhoto")["caption"][0])
+}
+
+func TestFeaturedGIF(t *testing.T) {
+	const mp4, gif = "https://derpicdn.net/7/full.mp4", "https://derpicdn.net/7.gif"
+	for _, tt := range []struct {
+		name, mp4, refuse string
+		want              []string
+	}{
+		{"mp4 version", `"` + mp4 + `"`, "", []string{mp4}},
+		{"mp4 file is missing", `"` + mp4 + `"`, mp4, []string{mp4, gif}},
+		{"no mp4 version", `null`, "", []string{gif}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			web, b, h := setup(t, func(*http.Request) (int, string) {
+				return http.StatusOK, `{"image":{"id":7,"mime_type":"image/gif","spoilered":true,"description":"Hi!","tags":["safe"],
+					"representations":{"full":"` + gif + `","mp4":` + tt.mp4 + `}}}`
+			})
+			web.refuse = tt.refuse
+
+			h.featured_handler(context.Background(), b, message("/featured"))
+
+			var sent []string
+			for _, call := range web.telegram {
+				if call.method != "sendAnimation" {
+					t.Fatalf("used %s for a GIF", call.method)
+				}
+				if call.params["has_spoiler"] == nil {
+					t.Error("the spoiler is missing")
+				}
+				checkMarkdownV2(t, call.params["caption"][0])
+				sent = append(sent, call.params["animation"][0])
+			}
+			if !slices.Equal(sent, tt.want) {
+				t.Errorf("sent %v, want %v", sent, tt.want)
+			}
+		})
+	}
 }
 
 func TestStartGreeting(t *testing.T) {

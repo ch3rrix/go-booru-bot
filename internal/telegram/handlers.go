@@ -51,15 +51,36 @@ func (h *handlers) featured_handler(ctx context.Context, b *bot.Bot, update *mod
 	if len(tags) > 5 {
 		tags = tags[:5]
 	}
-	_, err := b.SendPhoto(ctx, &bot.SendPhotoParams{
-		ChatID:     update.Message.Chat.ID,
-		Photo:      &models.InputFileString{Data: response.Image.Representations.Full},
-		HasSpoiler: response.Image.Spoilered,
-		Caption: mdParse(trimDescription(response.Image.Description, 400)) + // captions are limited to 1024 characters
-			fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", response.Image.ID) +
-			fmt.Sprintf("\nTags: %s", mdParse(strings.Join(tags, ", "))),
-		ParseMode: models.ParseModeMarkdown,
-	})
+	caption := mdParse(trimDescription(response.Image.Description, 400)) + // captions are limited to 1024 characters
+		fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", response.Image.ID) +
+		fmt.Sprintf("\nTags: %s", mdParse(strings.Join(tags, ", ")))
+
+	var err error
+	if response.Image.MimeType == "image/gif" {
+		for _, animation := range []string{response.Image.Representations.Mp4, response.Image.Representations.Full} {
+			if animation == "" {
+				continue
+			}
+			_, err = b.SendAnimation(ctx, &bot.SendAnimationParams{
+				ChatID:     update.Message.Chat.ID,
+				Animation:  &models.InputFileString{Data: animation},
+				HasSpoiler: response.Image.Spoilered,
+				Caption:    caption,
+				ParseMode:  models.ParseModeMarkdown,
+			})
+			if err == nil {
+				break
+			}
+		}
+	} else {
+		_, err = b.SendPhoto(ctx, &bot.SendPhotoParams{
+			ChatID:     update.Message.Chat.ID,
+			Photo:      &models.InputFileString{Data: response.Image.Representations.Full},
+			HasSpoiler: response.Image.Spoilered,
+			Caption:    caption,
+			ParseMode:  models.ParseModeMarkdown,
+		})
+	}
 	if err != nil {
 		log.Printf("\nSEND FEATURED ERROR: %v\n----------\n", err)
 	}
