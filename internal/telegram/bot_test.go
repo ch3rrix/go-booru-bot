@@ -315,6 +315,38 @@ func TestTrimDescriptionKeepsValidUTF8(t *testing.T) {
 	}
 }
 
+func TestTagsAreWrittenTheSameWay(t *testing.T) {
+	for _, tt := range []struct{ query, want string }{
+		{"db pinkie pie, solo", "pinkie pie, solo"},
+		{"e621 red fox, solo", "red_fox solo"},
+		{"db pinkie pie", "pinkie pie"},
+		{"e621 red fox", "red_fox"},
+		{"db pinkie pie,solo, ", "pinkie pie, solo"}, // still typing the next tag
+		{"e621 red  fox,solo,, ", "red_fox solo"},
+		{"db safe, -solo, artist:some_one", "safe, -solo, artist:some_one"},
+		{"e621 red_fox, -solo, order:score", "red_fox -solo order:score"},
+		{"db (pinkie pie, solo) || rarity", "(pinkie pie, solo) || rarity"},
+		{"db id:7", "id:7"},
+		{"e621 id:7", "id:7"},
+	} {
+		var got string
+		_, b, h := setup(t, func(r *http.Request) (int, string) {
+			if r.URL.Host == "e621.net" {
+				got = r.URL.Query().Get("tags")
+				return http.StatusOK, `[]`
+			}
+			got = r.URL.Query().Get("q")
+			return http.StatusOK, `{"images":[]}`
+		})
+
+		h.process_inline_query(context.Background(), b, inlineQuery(tt.query), tt.query)
+
+		if got != tt.want {
+			t.Errorf("%q searched for %q, want %q", tt.query, got, tt.want)
+		}
+	}
+}
+
 func TestInlineAnswers(t *testing.T) {
 	for _, tt := range []struct{ name, query, webapp string }{
 		{"empty query", "", "https://example.com/app/"},

@@ -31,4 +31,6 @@
   mp4 version. No GIFs.
 - Files over 5 MB (Telegram's photo limit) are sent as the site's smaller version.
 - Typed inline searches keep working.
+- Tags are separated by commas for both sites, in the page and in typed searches.
+  For e621, `red fox, solo` becomes `red_fox solo`.
 - The host must allow requests to other sites. SourceHut Pages does not.

@@ -61,7 +61,7 @@
     <label><input type="radio" name="site" value="db" checked><span>Derpibooru</span></label>
     <label><input type="radio" name="site" value="e621"><span>e621</span></label>
   </div>
-  <input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search">
+  <input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search" placeholder="Tags with commas: red fox, solo">
 </form>
 <main>
   <div id="grid"></div>
@@ -90,9 +90,8 @@ const PER_PAGE = 50;
 // Each site's parse() keeps only the files the bot can send, see handlers.go.
 const sites = {
   db: {
-    placeholder: 'Tags with commas: pinkie pie, solo',
-    url: (query, page) => 'https://derpibooru.org/api/v1/json/search?' + new URLSearchParams({
-      q: `(${query}), (mime_type:image/png || mime_type:image/jpeg)`,
+    url: (tags, page) => 'https://derpibooru.org/api/v1/json/search?' + new URLSearchParams({
+      q: `(${tags.join(', ')}), (mime_type:image/png || mime_type:image/jpeg)`,
       page,
       per_page: PER_PAGE,
     }),
@@ -107,9 +106,9 @@ const sites = {
     }),
   },
   e621: {
-    placeholder: 'Tags with spaces: fox solo',
-    url: (query, page) => 'https://e621.net/posts.json?' + new URLSearchParams({
-      tags: `${query} -type:gif -type:swf`,
+    url: (tags, page) => 'https://e621.net/posts.json?' + new URLSearchParams({
+      // The tag "red fox" is called red_fox on e621
+      tags: [...tags.map(tag => tag.replace(/\s+/g, '_')), '-type:gif', '-type:swf'].join(' '),
       page,
       limit: PER_PAGE,
       mode: 'extended',
@@ -137,7 +136,7 @@ const sites = {
 };
 
 let site = 'db';
-let query = '';
+let tags = [];      // what to search for, written the same way for both sites
 let page = 1;
 let finished = true;
 let request = null; // the running request, if any
@@ -154,13 +153,12 @@ function search() {
   request?.abort();
   request = null;
   site = document.querySelector('[name=site]:checked').value;
-  query = $('query').value.trim();
+  tags = $('query').value.split(',').map(tag => tag.trim()).filter(Boolean);
   page = 1;
   posts = [];
-  finished = !query;
-  $('query').placeholder = sites[site].placeholder;
+  finished = !tags.length;
   $('grid').replaceChildren();
-  setStatus(query ? '' : 'Search for something to see images here.');
+  setStatus(tags.length ? '' : 'Search for something to see images here.');
   loadMore();
 }
 
@@ -169,7 +167,7 @@ async function loadMore() {
   const current = request = new AbortController();
   setStatus('Loading…');
   try {
-    const response = await fetch(sites[site].url(query, page), { signal: current.signal });
+    const response = await fetch(sites[site].url(tags, page), { signal: current.signal });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new Error(data.error || data.message || `The site answered with error ${response.status}.`);
@@ -181,12 +179,13 @@ async function loadMore() {
     $('grid').append(...loaded.map(thumbnail));
     page++;
     finished = found === 0;
-    setStatus(finished ? ($('grid').childElementCount ? 'No more images.' : 'Nothing found. Try other tags.') : '');
+    setStatus(finished ? ($('grid').childElementCount ? 'No more images.' : 'Nothing found. Check the tags, and put commas between them.') : '');
   } catch (error) {
     if (current.signal.aborted) return;
     console.error(error);
-    // fetch() reports connection problems as TypeError, with a different text in every browser
-    setStatus(error instanceof TypeError ? 'Could not load images. Check your connection.' : error.message, true);
+    // fetch() reports connection problems as TypeError, with a different text in every browser.
+    // It looks the same when Derpibooru refuses too many searches in a short time.
+    setStatus(error instanceof TypeError ? 'Could not load images. Check your connection, or wait a moment.' : error.message, true);
     return;
   } finally {
     if (request === current) request = null;

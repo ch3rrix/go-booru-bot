@@ -55,6 +55,26 @@ func getVideoResultFromE621(post e621.Post, query string, mimetype string) *mode
 	}
 }
 
+// splitTags splits a query like "red fox, solo" into tags. Queries for both sites are written this way.
+func splitTags(query string) []string {
+	var tags []string
+	for _, tag := range strings.Split(query, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			tags = append(tags, tag)
+		}
+	}
+	return tags
+}
+
+// e621Tags does the same for e621, where the tag "red fox" is called red_fox.
+func e621Tags(query string) []string {
+	tags := splitTags(query)
+	for i, tag := range tags {
+		tags[i] = strings.Join(strings.Fields(tag), "_")
+	}
+	return tags
+}
+
 func mdParse(s string) string {
 	return bot.EscapeMarkdownUnescaped(bot.EscapeMarkdown(s))
 }

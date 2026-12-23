@@ -158,7 +158,7 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 	var videoResults []*models.InlineQueryResultVideo
 	if q, ok := strings.CutPrefix(query, "e621"); ok && q != "" { // e621
 		query = q
-		posts, err := h.e621.SearchPosts(strings.Fields(query), 20, page)
+		posts, err := h.e621.SearchPosts(e621Tags(query), 20, page)
 		if err != nil {
 			log.Printf("\nE621 QUERY ERROR: %v\n----------\n", err)
 			return
@@ -196,7 +196,7 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 		}
 	} else if q, ok := strings.CutPrefix(query, "db"); ok && q != "" { // Derpibooru
 		query = q
-		search, err := h.derpibooru.SearchImages(query, page, 20)
+		search, err := h.derpibooru.SearchImages(strings.Join(splitTags(query), ", "), page, 20)
 		if err != nil {
 			log.Printf("\nDB QUERY ERROR: %v\n----------\n", err)
 			return
