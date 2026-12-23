@@ -345,9 +345,15 @@ async function endSwipe(completed) {
   const length = Math.abs(distance);
   const counts = completed
     && (length > SWIPE_DISTANCE || (length > 25 && length / (performance.now() - time) > SWIPE_SPEED));
-  const next = axis === 'X' && counts ? neighbour(distance < 0 ? 1 : -1) : undefined;
-  const closes = axis === 'Y' && counts;
-  const edge = Math.sign(distance) * (axis === 'X' ? innerWidth : innerHeight / 2);
+  await moveMedia(axis, counts ? Math.sign(distance) : 0, offset);
+}
+
+// Moves the media out to the left or up (-1), or right or down (1). Then it shows the result on the
+// other side, or closes the preview. With 0, or if there is no other result, the media moves back.
+async function moveMedia(axis, direction, offset = 0) {
+  const next = axis === 'X' && direction ? neighbour(-direction) : undefined;
+  const closes = axis === 'Y' && direction !== 0;
+  const edge = direction * (axis === 'X' ? innerWidth : innerHeight / 2);
 
   animating = true;
   try {
@@ -369,6 +375,42 @@ $('media').addEventListener('pointerup', event => event.pointerId === swipe?.id 
 $('media').addEventListener('pointercancel', event => event.pointerId === swipe?.id && endSwipe(false));
 // While zoomed in, one finger moves around the image
 visualViewport.addEventListener('resize', () => { $('media').style.touchAction = zoomedIn() ? 'auto' : ''; });
+
+/* Arrow keys */
+document.addEventListener('keydown', event => {
+  const [axis, step] = {
+    ArrowLeft: ['X', -1], ArrowRight: ['X', 1], ArrowUp: ['Y', -1], ArrowDown: ['Y', 1],
+  }[event.key] ?? [];
+  if (!axis || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+  if ($('preview').open) {
+    // A selected video uses the keys for its time and volume, and a zoomed page for moving around
+    if (event.target.matches('video') || zoomedIn()) return;
+    // The same as swiping: the next result comes from the right
+    if (!animating && !swipe) moveMedia(axis, axis === 'X' ? -step : step);
+  } else {
+    const target = nextFocus(axis, step);
+    if (!target) return;
+    target.focus();
+  }
+  event.preventDefault();
+});
+
+// What an arrow key selects in the results. Nothing if the key has another use at the moment
+function nextFocus(axis, step) {
+  const current = document.activeElement;
+  const results = [...$('grid').children];
+  if (current === $('query')) return axis === 'Y' && step > 0 ? results[0] : undefined;
+  if (current === document.body) {
+    const top = $('search').getBoundingClientRect().bottom - 1; // positions can be off by a fraction
+    return results.find(result => result.getBoundingClientRect().top >= top);
+  }
+  const index = results.indexOf(current);
+  if (index < 0) return undefined;
+  if (axis === 'X') return results[index + step] ?? current;
+  const columns = getComputedStyle($('grid')).gridTemplateColumns.split(' ').length;
+  return results[index + step * columns] ?? (step < 0 ? $('query') : results.at(-1));
+}
 
 /* Tag suggestions */
 const knownTags = new Map(); // earlier answers, to ask the sites less often

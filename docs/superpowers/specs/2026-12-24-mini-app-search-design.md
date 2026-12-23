@@ -19,7 +19,8 @@
    it there is no button.
 2. `webapp/index.html` searches Derpibooru or e621 and shows thumbnails, then a
    large preview with the artist. Swiping sideways in the preview goes to the
-   next or previous result, swiping up or down closes it.
+   next or previous result, swiping up or down closes it. The arrow keys do the
+   same, and they also move between the thumbnails.
 3. "Send" returns to the chat with `db id:<id>` or `e621 id:<id>` typed in. The
    bot answers with that one image and the user taps it. Telegram does not let
    a Mini App opened this way post by itself.
