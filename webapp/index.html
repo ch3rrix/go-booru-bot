@@ -6,9 +6,10 @@
 <title>Image search</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-  /* Telegram sets the --tg-theme-* colours to match the user's theme */
+  /* Telegram sets --tg-theme-* and --tg-color-scheme to match the user's theme, also when it
+     changes. The other values are for ordinary browsers and follow the system. */
   :root {
-    color-scheme: light dark;
+    color-scheme: var(--tg-color-scheme, light dark);
     --bg: var(--tg-theme-bg-color, light-dark(#fff, #17212b));
     --field: var(--tg-theme-secondary-bg-color, light-dark(#f0f2f5, #232e3c));
     --text: var(--tg-theme-text-color, light-dark(#111, #f5f5f5));
@@ -361,6 +362,8 @@ new IntersectionObserver(entries => {
 if (tg) {
   tg.ready();
   tg.expand();
+  // The header already has the page's colour, the bar below it does not
+  if (tg.isVersionAtLeast('7.10')) tg.setBottomBarColor('bg_color');
   if (tg.isVersionAtLeast('6.1')) tg.BackButton.onClick(closePreview);
 }
 search();
