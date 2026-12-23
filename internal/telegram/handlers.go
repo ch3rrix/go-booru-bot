@@ -1,4 +1,4 @@
-package main
+package telegram
 
 import (
 	"context"
@@ -36,10 +36,9 @@ func start_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	})
 }
 
-func featured_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
+func (h *handlers) featured_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	log.Printf("\nLOG: @%s entered /featured\n----------\n", update.Message.From.Username)
-	dbClient := NewDerpibooruClient()
-	response, dbErr := dbClient.getFeaturedImage()
+	response, dbErr := h.derpibooru.FeaturedImage()
 
 	if dbErr != nil {
 		log.Printf("\nERROR: could not get featured image: %v\n---------\n", dbErr)
@@ -63,10 +62,7 @@ func featured_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	}
 }
 
-// Shared between updates: a new query has to cancel the user's previous one
-var inlineDebouncer = NewDebouncer()
-
-func inline_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
+func (h *handlers) inline_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 
 	if update.InlineQuery == nil {
 		return
@@ -74,12 +70,13 @@ func inline_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 
 	userID := update.InlineQuery.From.ID
 
-	inlineDebouncer.Do(userID, 200*time.Millisecond, func() {
-		process_inline_query(ctx, b, update, update.InlineQuery.Query)
+	h.inlineDebouncer.Do(userID, 200*time.Millisecond, func() {
+		h.process_inline_query(ctx, b, update, update.InlineQuery.Query)
 	})
 
 }
-func process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update, query string) {
+
+func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update, query string) {
 	page := 1
 	if update.InlineQuery.Offset != "" {
 		page, _ = strconv.Atoi(update.InlineQuery.Offset)
@@ -94,8 +91,7 @@ func process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update
 			return
 		}
 		query = q
-		e621Client := NewE621Client(E621_USER_AGENT)
-		posts, err := e621Client.SearchPosts(strings.Fields(query), 20, page)
+		posts, err := h.e621.SearchPosts(strings.Fields(query), 20, page)
 		if err != nil {
 			log.Printf("\nE621 QUERY ERROR: %v\n----------\n", err)
 			return
@@ -132,8 +128,7 @@ func process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update
 			return
 		}
 		query = q
-		dbClient := NewDerpibooruClient()
-		search, err := dbClient.SearchImages(query, page, 20)
+		search, err := h.derpibooru.SearchImages(query, page, 20)
 		if err != nil {
 			log.Printf("\nDB QUERY ERROR: %v\n----------\n", err)
 			return

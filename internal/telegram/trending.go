@@ -1,4 +1,4 @@
-package main
+package telegram
 
 import (
 	"context"
@@ -33,19 +33,19 @@ type trendingSite struct {
 	posts []trendingPost
 }
 
-var trendingCache struct {
+type trendingCache struct {
 	sync.Mutex
 	sites   []trendingSite
 	expires time.Time
 }
 
-func trending_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
+func (h *handlers) trending_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	chatID := update.Message.Chat.ID
 	// Telegram needs some time to load all the files
 	b.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chatID, Action: models.ChatActionUploadPhoto})
 
 	err := errors.New("no posts from either site")
-	if sites := getTrending(); len(sites) > 0 {
+	if sites := h.getTrending(); len(sites) > 0 {
 		send := func(stills bool) error {
 			_, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
 				ChatID:      chatID,
@@ -69,14 +69,14 @@ func trending_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 }
 
 // getTrending returns the trending posts of the sites that work.
-func getTrending() []trendingSite {
-	trendingCache.Lock()
-	defer trendingCache.Unlock()
-	if time.Now().Before(trendingCache.expires) {
-		return trendingCache.sites
+func (h *handlers) getTrending() []trendingSite {
+	h.trendingCache.Lock()
+	defer h.trendingCache.Unlock()
+	if time.Now().Before(h.trendingCache.expires) {
+		return h.trendingCache.sites
 	}
 
-	loaders := []func() (trendingSite, error){trendingFromDerpibooru, trendingFromE621}
+	loaders := []func() (trendingSite, error){h.trendingFromDerpibooru, h.trendingFromE621}
 	loaded := make([]trendingSite, len(loaders))
 	var wg sync.WaitGroup
 	for i, load := range loaders {
@@ -99,15 +99,15 @@ func getTrending() []trendingSite {
 		}
 	}
 	if len(sites) == len(loaders) {
-		trendingCache.sites = sites
-		trendingCache.expires = time.Now().Add(trendingMaxAge)
+		h.trendingCache.sites = sites
+		h.trendingCache.expires = time.Now().Add(trendingMaxAge)
 	}
 	return sites
 }
 
-func trendingFromDerpibooru() (trendingSite, error) {
+func (h *handlers) trendingFromDerpibooru() (trendingSite, error) {
 	site := trendingSite{name: "Derpibooru"}
-	response, err := NewDerpibooruClient().TrendingImages(3 * trendingPosts)
+	response, err := h.derpibooru.TrendingImages(3 * trendingPosts)
 	if err != nil {
 		return site, fmt.Errorf("derpibooru: %w", err)
 	}
@@ -142,9 +142,9 @@ func trendingFromDerpibooru() (trendingSite, error) {
 	return site, nil
 }
 
-func trendingFromE621() (trendingSite, error) {
+func (h *handlers) trendingFromE621() (trendingSite, error) {
 	site := trendingSite{name: "e621"}
-	found, err := NewE621Client(E621_USER_AGENT).SearchPosts(strings.Fields(trendingE621Tags), 3*trendingPosts, 1)
+	found, err := h.e621.SearchPosts(strings.Fields(trendingE621Tags), 3*trendingPosts, 1)
 	if err != nil {
 		return site, fmt.Errorf("e621: %w", err)
 	}
