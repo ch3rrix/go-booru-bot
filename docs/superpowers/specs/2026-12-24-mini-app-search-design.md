@@ -33,4 +33,7 @@
 - Typed inline searches keep working.
 - Tags are separated by commas for both sites, in the page and in typed searches.
   For e621, `red fox, solo` becomes `red_fox solo`.
+- The page suggests tags for the word at the cursor, from three letters on, most used first.
+- Telegram doesn't let a bot suggest text for the input field. If a typed search finds nothing,
+  the bot completes its last tag with the most used match and names that tag in the button.
 - The host must allow requests to other sites. SourceHut Pages does not.

@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+
+	"go-booru-bot/internal/api"
 )
 
 const userAgent = "Go-Booru-Bot/1.0"
@@ -133,6 +136,9 @@ func (c *Client) search(params url.Values, perPage int) (*SearchResponse, error)
 	}
 	defer response.Body.Close()
 
+	if response.StatusCode == http.StatusBadRequest {
+		return nil, api.ErrBadQuery
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("API returned status code: %d", response.StatusCode)
 	}
@@ -176,4 +182,35 @@ func (c *Client) FeaturedImage() (*FeaturedResponse, error) {
 		return nil, fmt.Errorf("ERROR: failed to decode response: %v", err)
 	}
 	return &featuredResponse, nil
+}
+
+var escapeTagSearch = strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`, `*`, `\*`, `?`, `\?`, `"`, `\"`)
+
+// SuggestTag returns the most used tag that starts with the text. It returns "" if there is none,
+// or if the text already is a tag.
+func (c *Client) SuggestTag(text string) (string, error) {
+	params := url.Values{}
+	params.Set("q", escapeTagSearch.Replace(text)+"*")
+	params.Set("per_page", "50") // enough to notice that the text already is a tag
+
+	var response struct {
+		Tags []struct {
+			Name   string `json:"name"`
+			Images int    `json:"images"` // 0 if this is just another name for a tag
+		} `json:"tags"`
+	}
+	if err := api.GetJSON(c.Client, c.BaseURL+"/search/tags?"+params.Encode(), userAgent, &response); err != nil {
+		return "", err
+	}
+
+	suggestion := ""
+	for _, tag := range response.Tags {
+		if strings.EqualFold(tag.Name, text) {
+			return "", nil
+		}
+		if suggestion == "" && tag.Images > 0 {
+			suggestion = tag.Name
+		}
+	}
+	return suggestion, nil
 }

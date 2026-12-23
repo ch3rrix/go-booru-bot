@@ -192,12 +192,12 @@ func TestE621InlineQuery(t *testing.T) {
 }
 
 func TestInlineQueriesAreDebounced(t *testing.T) {
-	web, b, h := setup(t, func(*http.Request) (int, string) { return http.StatusOK, `{"images":[]}` })
+	web, b, h := setup(t, func(*http.Request) (int, string) { return http.StatusOK, `{"images":[{"id":1}]}` })
 
 	for _, q := range []string{"db p", "db po", "db pony"} {
 		h.inline_handler(context.Background(), b, inlineQuery(q))
 	}
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 
 	web.mu.Lock()
 	defer web.mu.Unlock()
@@ -331,11 +331,15 @@ func TestTagsAreWrittenTheSameWay(t *testing.T) {
 	} {
 		var got string
 		_, b, h := setup(t, func(r *http.Request) (int, string) {
-			if r.URL.Host == "e621.net" {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/posts.json"):
 				got = r.URL.Query().Get("tags")
+			case strings.HasSuffix(r.URL.Path, "/search"):
+				got = r.URL.Query().Get("q")
+			}
+			if r.URL.Host == "e621.net" {
 				return http.StatusOK, `[]`
 			}
-			got = r.URL.Query().Get("q")
 			return http.StatusOK, `{"images":[]}`
 		})
 
@@ -343,6 +347,152 @@ func TestTagsAreWrittenTheSameWay(t *testing.T) {
 
 		if got != tt.want {
 			t.Errorf("%q searched for %q, want %q", tt.query, got, tt.want)
+		}
+	}
+}
+
+// tagSites answers like both sites do: images only for the given search, and a few tags to complete.
+func tagSites(found string, searches *[]string) func(*http.Request) (int, string) {
+	return func(r *http.Request) (int, string) {
+		q := r.URL.Query()
+		switch r.URL.Host + r.URL.Path {
+		case "derpibooru.org/api/v1/json/search":
+			*searches = append(*searches, q.Get("q")+" #"+q.Get("page"))
+			if strings.Count(q.Get("q"), "(") != strings.Count(q.Get("q"), ")") {
+				return http.StatusBadRequest, `{"error":"Imbalanced parentheses."}`
+			}
+			if q.Get("q") == found {
+				return http.StatusOK, `{"images":[{"id":1,"mime_type":"image/png","representations":{"full":"https://derpicdn.net/1.png"}}]}`
+			}
+			return http.StatusOK, `{"images":[]}`
+		case "derpibooru.org/api/v1/json/search/tags":
+			switch strings.ToLower(q.Get("q")) {
+			case "pinki*":
+				return http.StatusOK, `{"tags":[{"name":"pinkie pie","images":292009},{"name":"pinkie pride","images":1784}]}`
+			case `pinkie pie \(g*`:
+				return http.StatusOK, `{"tags":[{"name":"pinkie pie (g3)","images":1671}]}`
+			case "rarity*":
+				return http.StatusOK, `{"tags":[{"name":"rarity is a marshmallow","images":9},{"name":"rarity","images":5}]}`
+			case "old name*":
+				return http.StatusOK, `{"tags":[{"name":"old name","images":0,"aliased_tag":"new+name"}]}`
+			}
+			return http.StatusOK, `{"tags":[]}`
+		case "e621.net/posts.json":
+			*searches = append(*searches, q.Get("tags")+" #"+q.Get("page"))
+			if q.Get("tags") == found {
+				return http.StatusOK, `[{"id":1,"files":{"meta":{"ext":"png"},"original":{"url":"https://static1.e621.net/1.png"}}}]`
+			}
+			return http.StatusOK, `[]`
+		case "e621.net/tags/autocomplete.json":
+			if r.Header.Get("User-Agent") == "" {
+				return http.StatusForbidden, ``
+			}
+			switch q.Get("search[name_matches]") {
+			case "red_fo":
+				return http.StatusOK, `[{"name":"red_fox","post_count":72270,"antecedent_name":null}]`
+			case "red_fi":
+				return http.StatusOK, `[{"name":"fire","post_count":69648,"antecedent_name":"red_fire"}]`
+			case "pinkei":
+				return http.StatusOK, `[{"name":"mr.pink","post_count":1259,"antecedent_name":null}]`
+			}
+			return http.StatusOK, `[]`
+		}
+		return http.StatusNotFound, ``
+	}
+}
+
+func TestUnfinishedTagIsCompleted(t *testing.T) {
+	for _, tt := range []struct{ query, found, tag, page string }{
+		{"db solo, pinki", "solo, pinkie pie", "pinkie pie", "q=solo%2C+pinkie+pie&site=db"},
+		{"db solo, pinki, ", "solo, pinkie pie", "pinkie pie", "q=solo%2C+pinkie+pie&site=db"},
+		{"db solo, -Pinki", "solo, -pinkie pie", "pinkie pie", "q=solo%2C+-pinkie+pie&site=db"},
+		{"db pinkie pie (g", "pinkie pie (g3)", "pinkie pie (g3)", "q=pinkie+pie+%28g3%29&site=db"},
+		{"e621 solo, red fo", "solo red_fox", "red fox", "q=solo%2C+red+fox&site=e621"},
+		{"e621 red_fo", "red_fox", "red fox", "q=red+fox&site=e621"},
+		{"e621 red fi", "fire", "fire", "q=fire&site=e621"}, // another name for the tag
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			var searches []string
+			web, b, h := setup(t, tagSites(tt.found, &searches))
+			h.webappURL = "https://example.com/app/"
+
+			h.process_inline_query(context.Background(), b, inlineQuery(tt.query), tt.query)
+
+			params := web.onlyCall(t, "answerInlineQuery")
+			if params["results"][0] == "[]" {
+				t.Fatalf("found nothing, searched for %q", searches)
+			}
+			var button models.InlineQueryResultsButton
+			json.Unmarshal([]byte(params["button"][0]), &button)
+			if want := "Showing “" + tt.tag + "”"; button.Text != want {
+				t.Errorf("button = %q, want %q", button.Text, want)
+			}
+			if want := h.webappURL + "?" + tt.page; button.WebApp.URL != want {
+				t.Errorf("button opens %s, want %s", button.WebApp.URL, want)
+			}
+
+			// Scrolling down continues with the completed tag
+			web.telegram, searches = nil, nil
+			next := inlineQuery(tt.query)
+			next.InlineQuery.Offset = params["next_offset"][0]
+			h.process_inline_query(context.Background(), b, next, tt.query)
+			if want := []string{tt.found + " #2"}; !slices.Equal(searches, want) {
+				t.Errorf("the second page searched for %q, want %q", searches, want)
+			}
+		})
+	}
+}
+
+func TestCompletedTagIsNamedWithoutSearchPage(t *testing.T) {
+	var searches []string
+	web, b, h := setup(t, tagSites("pinkie pie", &searches))
+	h.webappURL = "http://localhost:8080"
+
+	h.process_inline_query(context.Background(), b, inlineQuery("db pinki"), "db pinki")
+
+	button := web.onlyCall(t, "answerInlineQuery")["button"]
+	if len(button) != 1 || !strings.Contains(button[0], `"text":"Showing “pinkie pie”"`) ||
+		!strings.Contains(button[0], `"start_parameter":"inline"`) {
+		t.Errorf("button = %q, want the name of the tag and a start parameter", button)
+	}
+}
+
+func TestRefusedSearchIsNotRepeated(t *testing.T) {
+	for _, query := range []string{"db pinki", "e621 red fo"} {
+		requests := 0
+		_, b, h := setup(t, func(r *http.Request) (int, string) {
+			requests++
+			return http.StatusTooManyRequests, ``
+		})
+
+		h.process_inline_query(context.Background(), b, inlineQuery(query), query)
+
+		if requests != 1 {
+			t.Errorf("%q made %d requests to a site that refuses them, want 1", query, requests)
+		}
+	}
+}
+
+func TestFinishedTagIsNotCompleted(t *testing.T) {
+	for _, tt := range []struct{ query, offset, found string }{
+		{"db pinki", "", "pinki"}, // finds something as it is
+		{"db rarity", "", "-"},    // exists, there is just no such image
+		{"db old name", "", "-"},  // only another name, without images of its own
+		{"db pi", "", "-"},        // too short to guess
+		{"e621 pinkei", "", "-"},  // the site answers with similar tags, which is too much of a guess
+		{"db pinki", "2", "-"},    // the end of the results
+		{"db solo, zzz", "", "-"}, // no such tag
+	} {
+		var searches []string
+		web, b, h := setup(t, tagSites(tt.found, &searches))
+		update := inlineQuery(tt.query)
+		update.InlineQuery.Offset = tt.offset
+
+		h.process_inline_query(context.Background(), b, update, tt.query)
+
+		web.onlyCall(t, "answerInlineQuery")
+		if len(searches) != 1 {
+			t.Errorf("%q (offset %q) searched for %q, want one search", tt.query, tt.offset, searches)
 		}
 	}
 }
@@ -380,7 +530,7 @@ func TestInlineAnswers(t *testing.T) {
 			if !wantButton && button != "" {
 				t.Errorf("unexpected button %s", button)
 			}
-			if wantButton && !strings.Contains(button, `"web_app":{"url":"https://example.com/app/"}`) {
+			if wantButton && !strings.Contains(button, `"web_app":{"url":"https://example.com/app/`) {
 				t.Errorf("button = %q does not open the web app", button)
 			}
 		})

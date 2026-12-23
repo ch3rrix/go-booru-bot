@@ -31,8 +31,14 @@
   #sites span { display: block; padding: 6px; border-radius: 8px; text-align: center; }
   #sites :checked + span { background: var(--button); color: var(--button-text); }
   #sites :focus-visible + span { outline: 2px solid var(--button); outline-offset: 2px; }
+  #field { position: relative; }
   #query { width: 100%; padding: 10px 12px; border-radius: 10px; background: var(--field); }
   #query::placeholder { color: var(--hint); opacity: 1; }
+
+  #suggestions { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 50vh; margin: 0; padding: 4px; overflow-y: auto; list-style: none; border-radius: 10px; background: var(--field); box-shadow: 0 6px 24px rgb(0 0 0 / .35); }
+  #suggestions li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 8px; border-radius: 7px; cursor: pointer; overflow-wrap: anywhere; }
+  #suggestions li :last-child { color: var(--hint); }
+  #suggestions [aria-selected=true], #suggestions [aria-selected=true] :last-child { background: var(--button); color: var(--button-text); }
 
   #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 4px; padding: 0 12px; }
   #grid button { position: relative; aspect-ratio: 1; padding: 0; overflow: hidden; border-radius: 6px; background: var(--field); scroll-margin: 124px 0 12px; }
@@ -61,7 +67,10 @@
     <label><input type="radio" name="site" value="db" checked><span>Derpibooru</span></label>
     <label><input type="radio" name="site" value="e621"><span>e621</span></label>
   </div>
-  <input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search" placeholder="Tags with commas: red fox, solo">
+  <div id="field">
+    <input id="query" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search" placeholder="Tags with commas: red fox, solo" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions">
+    <ul id="suggestions" role="listbox" aria-label="Suggested tags" hidden></ul>
+  </div>
 </form>
 <main>
   <div id="grid"></div>
@@ -85,6 +94,8 @@
 const tg = window.Telegram?.WebApp;
 const $ = id => document.getElementById(id);
 const PER_PAGE = 50;
+const MAX_SUGGESTIONS = 6;
+const E621_CLIENT = 'Go-Booru-Bot/1.0 (by ch3rrix on e621.net)'; // browsers can't set a User-Agent
 
 // This page is public: never put API keys here.
 // Each site's parse() keeps only the files the bot can send, see handlers.go.
@@ -104,6 +115,11 @@ const sites = {
         artists: image.tags.filter(tag => tag.startsWith('artist:')).map(tag => tag.slice(7)),
       })),
     }),
+    tagsUrl: text => 'https://derpibooru.org/api/v1/json/search/tags?' + new URLSearchParams({
+      q: text.replace(/[\\()*?"]/g, '\\$&') + '*',
+      per_page: MAX_SUGGESTIONS,
+    }),
+    parseTags: data => data.tags.filter(tag => tag.images).map(tag => ({ name: tag.name, count: tag.images })),
   },
   e621: {
     url: (tags, page) => 'https://e621.net/posts.json?' + new URLSearchParams({
@@ -112,7 +128,7 @@ const sites = {
       page,
       limit: PER_PAGE,
       mode: 'extended',
-      _client: 'Go-Booru-Bot/1.0 (by ch3rrix on e621.net)', // browsers can't set a User-Agent
+      _client: E621_CLIENT,
     }),
     parse: data => ({
       found: data.length,
@@ -132,6 +148,15 @@ const sites = {
         };
       }).filter(post => post.usable),
     }),
+    tagsUrl: text => 'https://e621.net/tags/autocomplete.json?' + new URLSearchParams({
+      'search[name_matches]': text.replace(/\s+/g, '_'),
+      _client: E621_CLIENT,
+    }),
+    parseTags: data => data.map(tag => ({
+      name: tag.name.replaceAll('_', ' '),
+      count: tag.post_count,
+      alias: tag.antecedent_name?.replaceAll('_', ' '), // another name for the tag, if that is what matched
+    })),
   },
 };
 
@@ -148,12 +173,16 @@ function setStatus(text, canRetry = false) {
   $('retry').hidden = !canRetry;
 }
 
+function typedTags() {
+  return $('query').value.split(',').map(tag => tag.trim()).filter(Boolean);
+}
+
 function search() {
   clearTimeout(typing);
   request?.abort();
   request = null;
   site = document.querySelector('[name=site]:checked').value;
-  tags = $('query').value.split(',').map(tag => tag.trim()).filter(Boolean);
+  tags = typedTags();
   page = 1;
   posts = [];
   finished = !tags.length;
@@ -341,14 +370,126 @@ $('media').addEventListener('pointercancel', event => event.pointerId === swipe?
 // While zoomed in, one finger moves around the image
 visualViewport.addEventListener('resize', () => { $('media').style.touchAction = zoomedIn() ? 'auto' : ''; });
 
+/* Tag suggestions */
+const knownTags = new Map(); // earlier answers, to ask the sites less often
+let suggestions = [];        // the ones on the screen
+let selected = -1;
+
+// The tag at the cursor: where it is in the text, and its name without a minus or bracket before it
+function currentTag() {
+  const { value, selectionStart } = $('query');
+  const start = value.slice(0, selectionStart).match(/^(?:.*(?:,|\|\||&&))?/)[0].length;
+  const length = value.slice(start).match(/^.*?(?=\s*(?:,|\|\||&&|$))/)[0].length;
+  const [, prefix, name] = value.slice(start, start + length).match(/^\s*([-!~(]*)\s*(.*)$/);
+  const text = name.toLowerCase();
+  return { start, end: start + length, prefix, text: site === 'e621' ? text.replaceAll('_', ' ') : text };
+}
+
+async function suggest() {
+  const { text } = currentTag();
+  const key = `${site} ${text}`;
+  if (text.length < 3) return showSuggestions([]);
+  if (!knownTags.has(key)) {
+    try {
+      const response = await fetch(sites[site].tagsUrl(text));
+      if (!response.ok) throw new Error(`Tag suggestions: error ${response.status}`);
+      // If no tag starts with the text, e621 answers with similar ones
+      const tags = sites[site].parseTags(await response.json())
+        .filter(tag => [tag.name, tag.alias].some(name => name?.toLowerCase().startsWith(text)));
+      knownTags.set(key, tags.slice(0, MAX_SUGGESTIONS));
+    } catch (error) {
+      console.warn(error); // searching works without suggestions
+    }
+  }
+  // The text may have changed in the meantime
+  if (document.activeElement === $('query') && key === `${site} ${currentTag().text}`) {
+    showSuggestions(knownTags.get(key) ?? []);
+  }
+}
+
+function showSuggestions(found) {
+  suggestions = found;
+  $('suggestions').replaceChildren(...found.map((tag, index) => {
+    const option = document.createElement('li');
+    const name = document.createElement('span');
+    const count = document.createElement('span');
+    option.id = `suggestion-${index}`;
+    option.setAttribute('role', 'option');
+    name.textContent = tag.alias ? `${tag.alias} → ${tag.name}` : tag.name;
+    count.textContent = tag.count.toLocaleString(undefined, { notation: 'compact' });
+    option.append(name, count);
+    option.onclick = () => pickSuggestion(index);
+    return option;
+  }));
+  $('suggestions').hidden = !found.length;
+  $('query').setAttribute('aria-expanded', found.length > 0);
+  selectSuggestion(-1);
+}
+
+function closeSuggestions() {
+  clearTimeout(suggesting);
+  showSuggestions([]);
+}
+
+function selectSuggestion(index) {
+  selected = index;
+  [...$('suggestions').children].forEach((option, i) => option.setAttribute('aria-selected', i === index));
+  $('suggestions').children[index]?.scrollIntoView({ block: 'nearest' });
+  if (index < 0) $('query').removeAttribute('aria-activedescendant');
+  else $('query').setAttribute('aria-activedescendant', `suggestion-${index}`);
+}
+
+function pickSuggestion(index) {
+  const input = $('query');
+  const { start, end, prefix } = currentTag();
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  const text = `${before}${before && ' '}${prefix}${suggestions[index].name}`;
+  input.value = text + (after.trim() ? after : ', ');
+  const caret = after.trim() ? text.length : input.value.length; // at the end, ready for the next tag
+  input.setSelectionRange(caret, caret);
+  closeSuggestions();
+  search();
+}
+
+// Whether the tag at the cursor is probably only a part of one
+function isUnfinished() {
+  const { text } = currentTag();
+  const found = knownTags.get(`${site} ${text}`) ?? [];
+  return found.length > 0 && !found.some(tag => [tag.name, tag.alias].some(name => name?.toLowerCase() === text));
+}
+
+$('query').addEventListener('keydown', event => {
+  if (!suggestions.length) return;
+  if (event.key === 'ArrowDown') selectSuggestion((selected + 1) % suggestions.length);
+  else if (event.key === 'ArrowUp') selectSuggestion((selected <= 0 ? suggestions.length : selected) - 1);
+  else if (event.key === 'Enter' && selected >= 0) pickSuggestion(selected);
+  else if (event.key === 'Escape') closeSuggestions();
+  else return;
+  event.preventDefault();
+});
+$('query').addEventListener('blur', closeSuggestions);
+$('suggestions').addEventListener('mousedown', event => event.preventDefault()); // keeps the keyboard open
+document.addEventListener('pointerdown', event => {
+  if (!$('field').contains(event.target)) closeSuggestions(); // some phones don't take the focus away
+});
+
+let suggesting;
 let typing;
 $('query').addEventListener('input', () => {
+  clearTimeout(suggesting);
   clearTimeout(typing);
-  typing = setTimeout(search, 600);
+  suggesting = setTimeout(suggest, 250);
+  typing = setTimeout(() => {
+    if (typedTags().join() === tags.join()) return; // for example, only a comma was added
+    // Searching for a part of a tag finds nothing, so leave some time to finish it
+    if (isUnfinished()) typing = setTimeout(search, 1600);
+    else search();
+  }, 900);
 });
 $('search').addEventListener('submit', event => {
   event.preventDefault();
-  $('query').blur(); // hides the phone's keyboard
+  $('query').blur(); // hides the phone's keyboard and the suggestions
   search();
 });
 $('sites').addEventListener('change', search);
@@ -365,6 +506,10 @@ if (tg) {
   if (tg.isVersionAtLeast('7.10')) tg.setBottomBarColor('bg_color');
   if (tg.isVersionAtLeast('6.1')) tg.BackButton.onClick(closePreview);
 }
+// The button in the chat passes on what was typed there
+const passed = new URLSearchParams(location.search);
+if (passed.get('site') === 'e621') document.querySelector('[value=e621]').checked = true;
+$('query').value = passed.get('q') ?? '';
 search();
 </script>
 </body>

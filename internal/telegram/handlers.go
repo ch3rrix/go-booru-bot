@@ -13,6 +13,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"go-booru-bot/internal/derpibooru"
+	"go-booru-bot/internal/e621"
 )
 
 // Telegram does not accept larger photos
@@ -131,6 +132,12 @@ func (h *handlers) featured_handler(ctx context.Context, b *bot.Bot, update *mod
 	}
 }
 
+// How long to wait for the next keystroke. Derpibooru refuses too many searches in a short time
+const inlineDelay = 350 * time.Millisecond
+
+// Starts the offset of the next pages if the last tag was completed
+const completedOffset = "completed "
+
 func (h *handlers) inline_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 
 	if update.InlineQuery == nil {
@@ -139,7 +146,7 @@ func (h *handlers) inline_handler(ctx context.Context, b *bot.Bot, update *model
 
 	userID := update.InlineQuery.From.ID
 
-	h.inlineDebouncer.Do(userID, 200*time.Millisecond, func() {
+	h.inlineDebouncer.Do(userID, inlineDelay, func() {
 		h.process_inline_query(ctx, b, update, update.InlineQuery.Query)
 	})
 
@@ -147,18 +154,26 @@ func (h *handlers) inline_handler(ctx context.Context, b *bot.Bot, update *model
 
 func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update, query string) {
 	page := 1
-	if update.InlineQuery.Offset != "" {
-		page, _ = strconv.Atoi(update.InlineQuery.Offset)
+	offset, completing := strings.CutPrefix(update.InlineQuery.Offset, completedOffset)
+	if offset != "" {
+		page, _ = strconv.Atoi(offset)
 	}
 
 	log.Printf("\n@%s: %s\n-----------", update.InlineQuery.From.Username, query)
 
-	nextOffset := "" // tells Telegram there is nothing more to load
+	nextOffset := ""   // tells Telegram there is nothing more to load
+	site := ""         // for the search page
+	completedTag := "" // set if the last tag was unfinished
 	var results []*models.InlineQueryResultPhoto
 	var videoResults []*models.InlineQueryResultVideo
 	if q, ok := strings.CutPrefix(query, "e621"); ok && q != "" { // e621
-		query = q
-		posts, err := h.e621.SearchPosts(e621Tags(query), 20, page)
+		site = "e621"
+		search := func(query string) ([]e621.Post, error) {
+			return h.e621.SearchPosts(e621Tags(query), 20, page)
+		}
+		var posts []e621.Post
+		var err error
+		posts, query, completedTag, err = searchOrComplete(q, page == 1, completing, search, h.e621.SuggestTag)
 		if err != nil {
 			log.Printf("\nE621 QUERY ERROR: %v\n----------\n", err)
 			return
@@ -195,19 +210,28 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 			}
 		}
 	} else if q, ok := strings.CutPrefix(query, "db"); ok && q != "" { // Derpibooru
-		query = q
-		search, err := h.derpibooru.SearchImages(strings.Join(splitTags(query), ", "), page, 20)
+		site = "db"
+		search := func(query string) ([]derpibooru.Image, error) {
+			response, err := h.derpibooru.SearchImages(strings.Join(splitTags(query), ", "), page, 20)
+			if err != nil {
+				return nil, err
+			}
+			return response.Images, nil
+		}
+		var images []derpibooru.Image
+		var err error
+		images, query, completedTag, err = searchOrComplete(q, page == 1, completing, search, h.derpibooru.SuggestTag)
 		if err != nil {
 			log.Printf("\nDB QUERY ERROR: %v\n----------\n", err)
 			return
 		}
 
-		if len(search.Images) == 0 {
+		if len(images) == 0 {
 			log.Printf("DB QUERY: no images found for query: %s\n----------\n", update.InlineQuery.Query)
 		} else {
 			nextOffset = strconv.Itoa(page + 1)
 		}
-		for _, image := range search.Images {
+		for _, image := range images {
 			image.Description = trimDescription(image.Description, 100)
 			switch image.MimeType {
 			case "image/jpeg", "image/jpg", "image/png", "image/webp":
@@ -232,12 +256,22 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 		inline = append(inline, result)
 	}
 
+	if completedTag != "" {
+		nextOffset = completedOffset + nextOffset
+	}
+
 	var button *models.InlineQueryResultsButton
 	if strings.HasPrefix(h.webappURL, "https://") { // Telegram refuses anything else
 		button = &models.InlineQueryResultsButton{
 			Text:   "Open image search",
-			WebApp: &models.WebAppInfo{URL: h.webappURL},
+			WebApp: &models.WebAppInfo{URL: searchPageURL(h.webappURL, site, strings.Join(splitTags(query), ", "))},
 		}
+	}
+	if completedTag != "" { // say what is shown instead of the typed text
+		if button == nil {
+			button = &models.InlineQueryResultsButton{StartParameter: "inline"} // opens the chat with the bot
+		}
+		button.Text = fmt.Sprintf("Showing “%s”", completedTag)
 	}
 
 	_, err := b.AnswerInlineQuery(ctx, &bot.AnswerInlineQueryParams{

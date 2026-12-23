@@ -1,14 +1,18 @@
 package telegram
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"go-booru-bot/internal/api"
 	"go-booru-bot/internal/e621"
 )
 
@@ -73,6 +77,65 @@ func e621Tags(query string) []string {
 		tags[i] = strings.Join(strings.Fields(tag), "_")
 	}
 	return tags
+}
+
+// completeQuery finishes the last tag of a query: "solo, pinkie p" becomes "solo, pinkie pie".
+// It also returns the tag itself, or empty strings if there is nothing to finish.
+func completeQuery(query string, suggest func(string) (string, error)) (completed, tag string) {
+	tags := splitTags(query)
+	if len(tags) == 0 {
+		return "", ""
+	}
+	last := tags[len(tags)-1]
+	typed := strings.TrimLeft(last, "-!~(") // these are not part of the tag
+	if utf8.RuneCountInString(typed) < 3 {
+		return "", ""
+	}
+	tag, err := suggest(typed)
+	if err != nil {
+		log.Printf("\nTAG SUGGESTION ERROR: %v\n----------\n", err)
+		return "", ""
+	}
+	if tag == "" {
+		return "", ""
+	}
+	tags[len(tags)-1] = strings.TrimSuffix(last, typed) + tag
+	return strings.Join(tags, ", "), tag
+}
+
+// searchOrComplete runs a search. If the first page has nothing, the user is probably still typing
+// the last tag, so it completes that tag and searches again. It returns the query that was used in
+// the end and the completed tag, if any. The next pages of such a search set completing.
+func searchOrComplete[T any](query string, firstPage, completing bool, search func(string) ([]T, error),
+	suggest func(string) (string, error)) (found []T, used, tag string, err error) {
+	if !completing {
+		found, err = search(query)
+		if len(found) > 0 || !firstPage || (err != nil && !errors.Is(err, api.ErrBadQuery)) {
+			return found, query, "", err
+		}
+	}
+	completed, tag := completeQuery(query, suggest)
+	if tag == "" {
+		return nil, query, "", err
+	}
+	found, err = search(completed)
+	if len(found) == 0 {
+		return nil, query, "", err
+	}
+	return found, completed, tag, nil
+}
+
+// searchPageURL is the address of the page in webapp/ with a search filled in.
+func searchPageURL(webappURL, site, query string) string {
+	page, err := url.Parse(webappURL)
+	if err != nil || query == "" {
+		return webappURL
+	}
+	params := page.Query()
+	params.Set("site", site)
+	params.Set("q", query)
+	page.RawQuery = params.Encode()
+	return page.String()
 }
 
 func mdParse(s string) string {

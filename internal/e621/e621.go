@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"go-booru-bot/internal/api"
 )
 
 // e621 asks for a contact in the User-Agent
@@ -165,4 +167,32 @@ func (c *Client) SearchPosts(tags []string, limit int, page int) ([]Post, error)
 	}
 
 	return posts, nil
+}
+
+// SuggestTag returns the most used tag that starts with the text, written with spaces. It returns ""
+// if there is none, or if the text already is a tag.
+func (c *Client) SuggestTag(text string) (string, error) {
+	text = strings.ToLower(strings.Join(strings.Fields(text), "_"))
+	params := url.Values{}
+	params.Set("search[name_matches]", text)
+
+	var tags []struct {
+		Name  string `json:"name"`
+		Alias string `json:"antecedent_name"` // another name for the tag, if that is what matched
+	}
+	if err := api.GetJSON(c.Client, c.BaseURL+"/tags/autocomplete.json?"+params.Encode(), c.UserAgent, &tags); err != nil {
+		return "", err
+	}
+
+	suggestion := ""
+	for _, tag := range tags {
+		if tag.Name == text || tag.Alias == text {
+			return "", nil
+		}
+		// If no tag starts with the text, the site answers with similar ones
+		if suggestion == "" && (strings.HasPrefix(tag.Name, text) || strings.HasPrefix(tag.Alias, text)) {
+			suggestion = strings.ReplaceAll(tag.Name, "_", " ")
+		}
+	}
+	return suggestion, nil
 }
