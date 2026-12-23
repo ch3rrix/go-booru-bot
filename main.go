@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -30,24 +31,7 @@ func main() {
 		log.Fatalf("\nBOT INIT ERROR: %v\n----------\n", err)
 	}
 
-	b.RegisterHandlerMatchFunc(func(update *models.Update) bool {
-		if update.Message == nil {
-			return false
-		}
-		for _, e := range update.Message.Entities {
-			if e.Type == models.MessageEntityTypeBotCommand {
-				cmd := update.Message.Text[e.Offset+1 : e.Offset+e.Length]
-
-				if idx := strings.Index(cmd, "@"); idx != -1 {
-					cmd = cmd[:idx]
-				}
-				if cmd == "featured" {
-					return true
-				}
-			}
-		}
-		return false
-	}, featured_handler)
+	b.RegisterHandlerMatchFunc(matchFeatured, featured_handler)
 
 	b.RegisterHandler(bot.HandlerTypeMessageText, "start", bot.MatchTypeCommand, start_handler)
 	b.RegisterHandlerMatchFunc(matchFunc, echo_handler)
@@ -55,12 +39,33 @@ func main() {
 	b.Start(ctx)
 }
 
+func matchFeatured(update *models.Update) bool {
+	if update.Message == nil {
+		return false
+	}
+	// Entity offsets count UTF-16 code units, not bytes
+	text := utf16.Encode([]rune(update.Message.Text))
+	for _, e := range update.Message.Entities {
+		if e.Type == models.MessageEntityTypeBotCommand {
+			cmd := string(utf16.Decode(text[e.Offset+1 : e.Offset+e.Length]))
+
+			if idx := strings.Index(cmd, "@"); idx != -1 {
+				cmd = cmd[:idx]
+			}
+			if cmd == "featured" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func main2() {
 	reader := bufio.NewReader(os.Stdin)
 	fmt.Print("Enter your query: ")
 	query, err := reader.ReadString('\n')
 	if err != nil {
-		fmt.Errorf("Read error: %w", err)
+		fmt.Printf("Read error: %v\n", err)
 		return
 	}
 	db := NewDerpibooruClient()

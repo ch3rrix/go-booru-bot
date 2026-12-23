@@ -14,16 +14,17 @@ import (
 var E621_USENAME = os.Getenv("E621_USERNAME")
 var E621_API_KEY = os.Getenv("E621_API_KEY")
 
-// Post represents a single e621 post
+// Post represents a single e621 post, as returned with mode=extended
 type Post struct {
-	// updatedAt string `json:"updated_at"`
 	ID        int    `json:"id"`
 	CreatedAt string `json:"created_at"`
-	Score     struct {
-		Up    int `json:"up"`
-		Down  int `json:"down"`
-		Total int `json:"total"`
-	} `json:"score"`
+	Stats     struct {
+		Score struct {
+			Up    int `json:"up"`
+			Down  int `json:"down"`
+			Total int `json:"total"`
+		} `json:"score"`
+	} `json:"stats"`
 	Tags struct {
 		General   []string `json:"general"`
 		Species   []string `json:"species"`
@@ -32,60 +33,60 @@ type Post struct {
 		Meta      []string `json:"meta"`
 		Copyright []string `json:"copyright"`
 	} `json:"tags"`
-	File struct {
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
-		Ext    string `json:"ext"`
-		Size   int    `json:"size"`
-		MD5    string `json:"md5"`
-		URL    string `json:"url"`
-	} `json:"file"`
-	Preview struct {
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
-		URL    string `json:"url"`
-	} `json:"preview"`
-	Sample struct {
-		Has          bool   `json:"has"`
-		Width        int    `json:"width"`
-		Height       int    `json:"height"`
-		URL          string `json:"url"`
-		ALT          string `json:"alt"`
-		Alternatives struct {
-			Has      bool    `json:"has"`
-			Original Samples `json:"original"`
+	Files struct {
+		Meta struct {
+			MD5  string `json:"md5"`
+			Ext  string `json:"ext"`
+			Size int    `json:"size"`
+		} `json:"meta"`
+		// URLs are null (empty here) when the file is not available, e.g. for deleted posts
+		Original struct {
+			Width  int    `json:"width"`
+			Height int    `json:"height"`
+			URL    string `json:"url"`
+		} `json:"original"`
+		Preview ImageFile `json:"preview"`
+		Sample  ImageFile `json:"sample"`
+		Video   struct {
+			Has      bool      `json:"has"`
+			Original VideoFile `json:"original"`
 			Variants struct {
-				Mp4 Samples `json:"mp4"`
+				Mp4 VideoFile `json:"mp4"`
 			} `json:"variants"`
 			Samples struct {
-				S480p  Samples `json:"480p"`
-				S720p  Samples `json:"720p"`
-				S1080p Samples `json:"1080p"`
+				S480p  VideoFile `json:"480p"`
+				S720p  VideoFile `json:"720p"`
+				S1080p VideoFile `json:"1080p"`
 			} `json:"samples"`
-		} `json:"alternatives"`
-	} `json:"sample"`
-	Rating        string   `json:"rating"`
-	Description   string   `json:"description"`
-	Sources       []string `json:"sources"`
+		} `json:"video"`
+	} `json:"files"`
+	Rating      string   `json:"rating"`
+	Description string   `json:"description"`
+	Sources     []string `json:"sources"`
+	Has         struct {
+		Children       bool `json:"children"`
+		ActiveChildren bool `json:"active_children"`
+	} `json:"has"`
 	Relationships struct {
-		ParentID          int   `json:"parent_id"`
-		HasChildren       bool  `json:"has_children"`
-		HasActiveChildren bool  `json:"has_active_children"`
-		Children          []int `json:"children"`
+		ParentID int   `json:"parent_id"`
+		Children []int `json:"children"`
 	} `json:"relationships"`
 }
 
-type Samples struct {
-	Fps    int    `json:"fps"`
-	Codec  string `json:"codec"`
-	Size   int    `json:"size"`
+type ImageFile struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
-	Url    string `json:"url"`
+	JPG    string `json:"jpg"`
+	WebP   string `json:"webp"`
 }
 
-type PostsResponse struct {
-	Posts []Post `json:"posts"`
+type VideoFile struct {
+	Fps    float64 `json:"fps"`
+	Codec  string  `json:"codec"`
+	Size   int     `json:"size"`
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	URL    string  `json:"url"`
 }
 
 type E621Client struct {
@@ -104,10 +105,11 @@ func NewE621Client(userAgent string) *E621Client {
 	}
 }
 
-func (c *E621Client) SearchPosts(tags []string, limit int, page int) (*PostsResponse, error) {
+func (c *E621Client) SearchPosts(tags []string, limit int, page int) ([]Post, error) {
 	endpoint := fmt.Sprintf("%s/posts.json", c.BaseURL)
 
 	params := url.Values{}
+	params.Add("mode", "extended") // the default mode does not group tags by category
 
 	if len(tags) > 0 {
 		tagsQuery := strings.Builder{}
@@ -139,6 +141,8 @@ func (c *E621Client) SearchPosts(tags []string, limit int, page int) (*PostsResp
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
+	// e621 answers 403 to the default Go User-Agent
+	req.Header.Set("User-Agent", c.UserAgent)
 
 	resp, err := c.Client.Do(req)
 	if err != nil {
@@ -151,10 +155,10 @@ func (c *E621Client) SearchPosts(tags []string, limit int, page int) (*PostsResp
 		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
-	var postsResp PostsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&postsResp); err != nil {
+	var posts []Post
+	if err := json.NewDecoder(resp.Body).Decode(&posts); err != nil {
 		return nil, fmt.Errorf("error decoding response: %w", err)
 	}
 
-	return &postsResp, nil
+	return posts, nil
 }

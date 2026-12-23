@@ -16,6 +16,8 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
+// getVideoResultFromE621 returns nil if the post has no mp4 version, the only
+// video format Telegram accepts in inline results.
 func getVideoResultFromE621(post Post, query string, mimetype string) *models.InlineQueryResultVideo {
 	artist := strings.Join(post.Tags.Artist, ", ")
 	if artist != "" {
@@ -25,30 +27,30 @@ func getVideoResultFromE621(post Post, query string, mimetype string) *models.In
 	if title == "" {
 		title = query
 	}
-	url := post.File.URL
 
-	if strings.HasSuffix(url, ".mp4") {
-		v := []string{
-			post.Sample.Alternatives.Original.Url,
-			post.Sample.Alternatives.Variants.Mp4.Url,
-			post.Sample.Alternatives.Samples.S1080p.Url,
-			post.Sample.Alternatives.Samples.S720p.Url,
-			post.Sample.Alternatives.Samples.S480p.Url,
+	// The last match wins, so the smallest version is used
+	video := post.Files.Video
+	url := ""
+	for _, u := range []string{
+		post.Files.Original.URL,
+		video.Variants.Mp4.URL,
+		video.Samples.S1080p.URL,
+		video.Samples.S720p.URL,
+		video.Samples.S480p.URL,
+	} {
+		if strings.HasSuffix(u, ".mp4") {
+			url = u
 		}
-
-		for _, u := range v {
-			if strings.HasSuffix(u, ".mp4") {
-				url = u
-			}
-		}
-	} else {
-		log.Printf("\nERROR while checking extension\nPost Preview: %v\nPost Sample: %v\n---------\n", post.Preview, post.Sample)
+	}
+	if url == "" {
+		log.Printf("\nE621: post %d has no mp4 version\n---------\n", post.ID)
+		return nil
 	}
 
 	return &models.InlineQueryResultVideo{
 		ID:           strconv.Itoa(post.ID),
 		VideoURL:     url,
-		ThumbnailURL: post.Preview.URL,
+		ThumbnailURL: post.Files.Preview.JPG,
 		Caption: mdParse(post.Description) +
 			fmt.Sprintf("\n\n[View on e621](https://e621.net/posts/%d)", post.ID),
 		ParseMode: models.ParseModeMarkdown,
@@ -62,10 +64,12 @@ func mdParse(s string) string {
 }
 
 func trimDescription(s string, max int) string {
-	if len(s) <= max {
+	// Count runes, not bytes, to avoid cutting a character in half
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return fmt.Sprintf("%s...\n", s[:max])
+	return fmt.Sprintf("%s...\n", string(runes[:max]))
 }
 
 func RemoteImageReader(fileURL string) (io.ReadCloser, error) {
@@ -151,7 +155,6 @@ func displayPNG(data io.ReadCloser) error {
 	return nil
 }
 
-
 func displayJPEG(data io.ReadCloser) error {
 	defer data.Close()
 	img, err := jpeg.Decode(data)
@@ -177,16 +180,22 @@ func displayImage(image Image) {
 	if image.MimeType == "image/png" {
 		data, err := RemoteImageReader(image.Representations.Thumb)
 		if err != nil {
-			fmt.Printf("error: %w", err)
+			fmt.Printf("error: %v\n", err)
+			return
 		}
-		displayPNG(data)
+		if err := displayPNG(data); err != nil {
+			fmt.Printf("error: %v\n", err)
+		}
 	}
 	if image.MimeType == "image/jpg" || image.MimeType == "image/jpeg" {
 		data, err := RemoteImageReader(image.Representations.Thumb)
 		if err != nil {
-			fmt.Printf("error: %w", err)
+			fmt.Printf("error: %v\n", err)
+			return
 		}
-		displayJPEG(data)
+		if err := displayJPEG(data); err != nil {
+			fmt.Printf("error: %v\n", err)
+		}
 	}
 }
 
