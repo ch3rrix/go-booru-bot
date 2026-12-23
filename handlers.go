@@ -94,7 +94,7 @@ func process_inline_query(ctx context.Context, b *bot.Bot, update *models.Update
 			return
 		}
 		query = q
-		e621Client := NewE621Client("Go-Booru-Bot/1.0 (by ch3rrix on e621.net)")
+		e621Client := NewE621Client(E621_USER_AGENT)
 		posts, err := e621Client.SearchPosts(strings.Fields(query), 20, page)
 		if err != nil {
 			log.Printf("\nE621 QUERY ERROR: %v\n----------\n", err)
