@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -10,10 +11,24 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"go-booru-bot/internal/derpibooru"
 )
 
-// Telegram does not accept larger photos in inline results
-const maxPhotoSize = 5_000_000
+// Telegram does not accept larger photos
+const (
+	maxPhotoSize       = 5_000_000 // bytes
+	maxPhotoDimensions = 10_000    // width + height in pixels
+)
+
+// photoURL returns the original image, or a smaller version if Telegram would refuse the original.
+func photoURL(image derpibooru.Image) string {
+	tooLarge := image.Size > maxPhotoSize || image.Width+image.Height > maxPhotoDimensions
+	if tooLarge && image.Representations.Large != "" {
+		return image.Representations.Large
+	}
+	return image.Representations.Full
+}
 
 func echo_handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	b.SendMessage(ctx, &bot.SendMessageParams{
@@ -47,39 +62,69 @@ func (h *handlers) featured_handler(ctx context.Context, b *bot.Bot, update *mod
 		log.Printf("\nERROR: could not get featured image: %v\n---------\n", dbErr)
 		return
 	}
-	tags := response.Image.Tags
+	image := response.Image
+	tags := image.Tags
 	if len(tags) > 5 {
 		tags = tags[:5]
 	}
-	caption := mdParse(trimDescription(response.Image.Description, 400)) + // captions are limited to 1024 characters
-		fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", response.Image.ID) +
+	caption := mdParse(trimDescription(image.Description, 400)) + // captions are limited to 1024 characters
+		fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", image.ID) +
 		fmt.Sprintf("\nTags: %s", mdParse(strings.Join(tags, ", ")))
 
-	var err error
-	if response.Image.MimeType == "image/gif" {
-		for _, animation := range []string{response.Image.Representations.Mp4, response.Image.Representations.Full} {
-			if animation == "" {
-				continue
-			}
-			_, err = b.SendAnimation(ctx, &bot.SendAnimationParams{
-				ChatID:     update.Message.Chat.ID,
-				Animation:  &models.InputFileString{Data: animation},
-				HasSpoiler: response.Image.Spoilered,
-				Caption:    caption,
-				ParseMode:  models.ParseModeMarkdown,
-			})
-			if err == nil {
-				break
-			}
-		}
-	} else {
-		_, err = b.SendPhoto(ctx, &bot.SendPhotoParams{
+	urls := []string{photoURL(image)}
+	send := func(url string) error {
+		_, err := b.SendPhoto(ctx, &bot.SendPhotoParams{
 			ChatID:     update.Message.Chat.ID,
-			Photo:      &models.InputFileString{Data: response.Image.Representations.Full},
-			HasSpoiler: response.Image.Spoilered,
+			Photo:      &models.InputFileString{Data: url},
+			HasSpoiler: image.Spoilered,
 			Caption:    caption,
 			ParseMode:  models.ParseModeMarkdown,
 		})
+		return err
+	}
+	switch image.MimeType {
+	case "image/gif":
+		// The mp4 is much smaller, and Telegram refuses GIFs over 20 MB. But Derpibooru
+		// lists an mp4 for old GIFs that have none, so the GIF itself comes second.
+		urls = []string{image.Representations.Mp4, image.Representations.Full}
+		send = func(url string) error {
+			_, err := b.SendAnimation(ctx, &bot.SendAnimationParams{
+				ChatID:     update.Message.Chat.ID,
+				Animation:  &models.InputFileString{Data: url},
+				HasSpoiler: image.Spoilered,
+				Caption:    caption,
+				ParseMode:  models.ParseModeMarkdown,
+			})
+			return err
+		}
+	case "video/webm":
+		// Telegram needs an mp4. Derpibooru has one next to each webm, but does not list it.
+		// The smaller one comes second, in case the first is over 20 MB.
+		urls = []string{
+			strings.Replace(image.Representations.Large, ".webm", ".mp4", 1),
+			strings.Replace(image.Representations.Medium, ".webm", ".mp4", 1),
+		}
+		send = func(url string) error {
+			_, err := b.SendVideo(ctx, &bot.SendVideoParams{
+				ChatID:     update.Message.Chat.ID,
+				Video:      &models.InputFileString{Data: url},
+				HasSpoiler: image.Spoilered,
+				Caption:    caption,
+				ParseMode:  models.ParseModeMarkdown,
+			})
+			return err
+		}
+	}
+
+	var err error
+	for _, url := range urls {
+		if url == "" {
+			continue
+		}
+		// Only a refused file is worth another try
+		if err = send(url); !errors.Is(err, bot.ErrorBadRequest) {
+			break
+		}
 	}
 	if err != nil {
 		log.Printf("\nSEND FEATURED ERROR: %v\n----------\n", err)
@@ -166,13 +211,9 @@ func (h *handlers) process_inline_query(ctx context.Context, b *bot.Bot, update 
 			image.Description = trimDescription(image.Description, 100)
 			switch image.MimeType {
 			case "image/jpeg", "image/jpg", "image/png", "image/webp":
-				photoURL := image.Representations.Full
-				if image.Size > maxPhotoSize && image.Representations.Large != "" {
-					photoURL = image.Representations.Large
-				}
 				results = append(results, &models.InlineQueryResultPhoto{
 					ID:           strconv.Itoa(image.ID),
-					PhotoURL:     photoURL,
+					PhotoURL:     photoURL(image),
 					ThumbnailURL: image.Representations.Thumb,
 					Caption:      mdParse(image.Description) + fmt.Sprintf("\n\n[View on Derpibooru](https://derpibooru.org/images/%d)", image.ID),
 					ParseMode:    models.ParseModeMarkdown,

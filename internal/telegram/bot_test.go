@@ -48,7 +48,7 @@ func (f *fakeWeb) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		f.telegram = append(f.telegram, telegramCall{method, r.MultipartForm.Value})
-		if f.refuse != "" && (r.FormValue("animation") == f.refuse ||
+		if f.refuse != "" && (r.FormValue("animation")+r.FormValue("video") == f.refuse ||
 			strings.Contains(r.FormValue("rich_message"), f.refuse)) {
 			status, body = http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}`
 		}
@@ -227,35 +227,48 @@ func TestFeaturedCaption(t *testing.T) {
 	checkMarkdownV2(t, web.onlyCall(t, "sendPhoto")["caption"][0])
 }
 
-func TestFeaturedGIF(t *testing.T) {
-	const mp4, gif = "https://derpicdn.net/7/full.mp4", "https://derpicdn.net/7.gif"
+func TestFeaturedFiles(t *testing.T) {
+	const cdn = "https://derpicdn.net/7/"
+	const (
+		photo = `"mime_type":"image/png","representations":{"full":"` + cdn + `view.png","large":"` + cdn + `large.png"}`
+		gif   = `"mime_type":"image/gif","representations":{"full":"` + cdn + `view.gif","mp4":"` + cdn + `full.mp4"}`
+		noMp4 = `"mime_type":"image/gif","representations":{"full":"` + cdn + `view.gif","mp4":null}`
+		video = `"mime_type":"video/webm","representations":{"full":"` + cdn + `view.webm","large":"` + cdn + `large.webm","medium":"` + cdn + `medium.webm","mp4":null}`
+	)
 	for _, tt := range []struct {
-		name, mp4, refuse string
-		want              []string
+		name, image, refuse string
+		method, field       string
+		want                []string
 	}{
-		{"mp4 version", `"` + mp4 + `"`, "", []string{mp4}},
-		{"mp4 file is missing", `"` + mp4 + `"`, mp4, []string{mp4, gif}},
-		{"no mp4 version", `null`, "", []string{gif}},
+		{"photo", `"size":4000000,"width":4000,"height":3000,` + photo, "", "sendPhoto", "photo", []string{"view.png"}},
+		{"photo over 5 MB", `"size":5100000,"width":4000,"height":3000,` + photo, "", "sendPhoto", "photo", []string{"large.png"}},
+		{"photo with too many pixels", `"size":900000,"width":7000,"height":3001,` + photo, "", "sendPhoto", "photo", []string{"large.png"}},
+		{"gif", gif, "", "sendAnimation", "animation", []string{"full.mp4"}},
+		{"gif whose mp4 is missing", gif, "full.mp4", "sendAnimation", "animation", []string{"full.mp4", "view.gif"}},
+		{"gif without an mp4", noMp4, "", "sendAnimation", "animation", []string{"view.gif"}},
+		{"video", video, "", "sendVideo", "video", []string{"large.mp4"}},
+		{"video that is too big", video, "large.mp4", "sendVideo", "video", []string{"large.mp4", "medium.mp4"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			web, b, h := setup(t, func(*http.Request) (int, string) {
-				return http.StatusOK, `{"image":{"id":7,"mime_type":"image/gif","spoilered":true,"description":"Hi!","tags":["safe"],
-					"representations":{"full":"` + gif + `","mp4":` + tt.mp4 + `}}}`
+				return http.StatusOK, `{"image":{"id":7,"spoilered":true,"description":"Hi!","tags":["safe"],` + tt.image + `}}`
 			})
-			web.refuse = tt.refuse
+			if tt.refuse != "" {
+				web.refuse = cdn + tt.refuse
+			}
 
 			h.featured_handler(context.Background(), b, message("/featured"))
 
 			var sent []string
 			for _, call := range web.telegram {
-				if call.method != "sendAnimation" {
-					t.Fatalf("used %s for a GIF", call.method)
+				if call.method != tt.method {
+					t.Fatalf("used %s, want %s", call.method, tt.method)
 				}
 				if call.params["has_spoiler"] == nil {
 					t.Error("the spoiler is missing")
 				}
 				checkMarkdownV2(t, call.params["caption"][0])
-				sent = append(sent, call.params["animation"][0])
+				sent = append(sent, strings.TrimPrefix(call.params[tt.field][0], cdn))
 			}
 			if !slices.Equal(sent, tt.want) {
 				t.Errorf("sent %v, want %v", sent, tt.want)
