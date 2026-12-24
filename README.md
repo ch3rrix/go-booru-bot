@@ -12,11 +12,41 @@ This is a straightforward Telegram bot for sending images from **derpibooru.org*
 
 * **Inline Queries**: Search for images by typing `@go-booru-bot [db|e621] [your query]`.
 * **/featured Command**: Use this command to quickly view the most popular or "featured" images from derpibooru.org.
-* **/trending Command**: Shows trending posts from both sites, each in its own carousel. e621 posts are limited to the "safe" rating, see `trendingE621Tags` in `trending.go`.
+* **/trending Command**: Shows trending posts from both sites, each in its own carousel. e621 posts are limited to the "safe" rating, see `trendingE621Tags` in `internal/telegram/trending.go`.
+
+---
+
+### Running
+
+Put the keys in a `.env` file. Only `TG_BOT_TOKEN` is required:
+
+```
+TG_BOT_TOKEN=
+DB_API_KEY=
+E621_USERNAME=
+E621_API_KEY=
+```
+
+Then run these in the same folder:
+
+```
+go run ./cmd/go-booru-bot     # the bot
+go run ./cmd/booru-cli        # search Derpibooru in the terminal
+go build ./cmd/go-booru-bot   # build the bot as a single file
+```
+
+---
+
+### Project layout
+
+* `cmd/go-booru-bot`: starts the bot
+* `cmd/booru-cli`: the CLI app
+* `internal/telegram`: commands and inline queries
+* `internal/derpibooru`, `internal/e621`: API clients for the two sites
 
 ---
 
 ### Current status
 
 * Recently I've updated the e621 API (login api key handling).
-* main2() function has been added. This is a preparation for a CLI app, it queries Derpibooru and prints images using Kitty's Terminal Graphics Protocol (https://sw.kovidgoyal.net/kitty/graphics-protocol).
+* `cmd/booru-cli` is the start of a CLI app. It queries Derpibooru and prints images using Kitty's Terminal Graphics Protocol (https://sw.kovidgoyal.net/kitty/graphics-protocol).

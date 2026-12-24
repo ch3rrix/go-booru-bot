@@ -1,4 +1,5 @@
-package main
+// Package e621 is a client for the API of e621.net.
+package e621
 
 import (
 	"encoding/json"
@@ -6,16 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
 
-var E621_USENAME = os.Getenv("E621_USERNAME")
-var E621_API_KEY = os.Getenv("E621_API_KEY")
-
 // e621 asks for a contact in the User-Agent
-const E621_USER_AGENT = "Go-Booru-Bot/1.0 (by ch3rrix on e621.net)"
+const userAgent = "Go-Booru-Bot/1.0 (by ch3rrix on e621.net)"
 
 // Post represents a single e621 post, as returned with mode=extended
 type Post struct {
@@ -92,15 +89,19 @@ type VideoFile struct {
 	URL    string  `json:"url"`
 }
 
-type E621Client struct {
+type Client struct {
 	BaseURL   string
+	Username  string
+	APIKey    string
 	UserAgent string
 	Client    *http.Client
 }
 
-func NewE621Client(userAgent string) *E621Client {
-	return &E621Client{
+func NewClient(username, apiKey string) *Client {
+	return &Client{
 		BaseURL:   "https://e621.net",
+		Username:  username,
+		APIKey:    apiKey,
 		UserAgent: userAgent,
 		Client: &http.Client{
 			Timeout: 30 * time.Second,
@@ -108,7 +109,7 @@ func NewE621Client(userAgent string) *E621Client {
 	}
 }
 
-func (c *E621Client) SearchPosts(tags []string, limit int, page int) ([]Post, error) {
+func (c *Client) SearchPosts(tags []string, limit int, page int) ([]Post, error) {
 	endpoint := fmt.Sprintf("%s/posts.json", c.BaseURL)
 
 	params := url.Values{}
@@ -136,8 +137,8 @@ func (c *E621Client) SearchPosts(tags []string, limit int, page int) ([]Post, er
 		params.Add("page", fmt.Sprintf("%d", page))
 	}
 
-	params.Add("login", fmt.Sprintf("%s", E621_USENAME))
-	params.Add("api_key", fmt.Sprintf("%s", E621_API_KEY))
+	params.Add("login", c.Username)
+	params.Add("api_key", c.APIKey)
 
 	fullURL := fmt.Sprintf("%s?%s", endpoint, params.Encode())
 	req, err := http.NewRequest("GET", fullURL, nil)

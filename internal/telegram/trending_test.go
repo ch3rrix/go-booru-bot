@@ -1,4 +1,4 @@
-package main
+package telegram
 
 import (
 	"context"
@@ -15,6 +15,9 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"go-booru-bot/internal/derpibooru"
+	"go-booru-bot/internal/e621"
 )
 
 // fakeWeb replaces http.DefaultTransport, so nothing here touches the network.
@@ -70,6 +73,10 @@ func setup(t *testing.T, site func(*http.Request) (int, string)) (*fakeWeb, *bot
 		t.Fatal(err)
 	}
 	return web, b
+}
+
+func newTestHandlers() *handlers {
+	return newHandlers(derpibooru.NewClient(""), e621.NewClient("", ""))
 }
 
 func message(text string) *models.Update {
@@ -169,10 +176,10 @@ const (
 )
 
 func TestTrending(t *testing.T) {
-	trendingCache.expires = time.Time{}
+	h := newTestHandlers()
 	web, b := setup(t, trendingSites(t))
 
-	trending_handler(context.Background(), b, message("/trending"))
+	h.trending_handler(context.Background(), b, message("/trending"))
 
 	sent := richMessages(t, web)
 	if len(sent) != 1 {
@@ -199,18 +206,18 @@ func TestTrending(t *testing.T) {
 
 	// The sites are not asked again for the next person
 	hits := web.siteHits
-	trending_handler(context.Background(), b, message("/trending"))
+	h.trending_handler(context.Background(), b, message("/trending"))
 	if web.siteHits != hits || len(richMessages(t, web)) != 2 {
 		t.Errorf("the second /trending made %d requests and sent %d messages", web.siteHits-hits, len(richMessages(t, web))-1)
 	}
 }
 
 func TestTrendingWithRefusedFile(t *testing.T) {
-	trendingCache.expires = time.Time{}
+	h := newTestHandlers()
 	web, b := setup(t, trendingSites(t))
 	web.refuse = "https://derpicdn.net/3/full.mp4"
 
-	trending_handler(context.Background(), b, message("/trending"))
+	h.trending_handler(context.Background(), b, message("/trending"))
 
 	sent := richMessages(t, web)
 	if len(sent) != 2 {
@@ -229,19 +236,20 @@ func TestTrendingWithRefusedFile(t *testing.T) {
 
 func TestTrendingWithBrokenSites(t *testing.T) {
 	for _, tt := range []struct{ broken, want string }{{"e621.net", dbSlides}, {"derpibooru.org", e621Slides}} {
-		trendingCache.expires = time.Time{}
+		h := newTestHandlers()
 		web, b := setup(t, trendingSites(t, tt.broken))
-		trending_handler(context.Background(), b, message("/trending"))
+		h.trending_handler(context.Background(), b, message("/trending"))
 		if sent := richMessages(t, web); len(sent) != 1 || slides(sent[0]) != tt.want || strings.Count(sent[0], "<h3>") != 1 {
 			t.Errorf("without %s: %q", tt.broken, sent)
 		}
-		if time.Now().Before(trendingCache.expires) {
+		if time.Now().Before(h.trendingCache.expires) {
 			t.Errorf("without %s: an incomplete message must not be kept", tt.broken)
 		}
 	}
 
+	h := newTestHandlers()
 	web, b := setup(t, trendingSites(t, "e621.net", "derpibooru.org"))
-	trending_handler(context.Background(), b, message("/trending"))
+	h.trending_handler(context.Background(), b, message("/trending"))
 	if last := web.telegram[len(web.telegram)-1]; last.method != "sendMessage" {
 		t.Errorf("without both sites: %+v", last)
 	}

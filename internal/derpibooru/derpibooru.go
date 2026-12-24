@@ -1,17 +1,16 @@
-package main
+// Package derpibooru is a client for the API of derpibooru.org.
+package derpibooru
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"time"
 )
 
-var DB_API_KEY = os.Getenv("DB_API_KEY")
-var USER_AGENT = "Go-Booru-Bot/1.0"
+const userAgent = "Go-Booru-Bot/1.0"
 
 type Image struct {
 	UploaderID          int       `json:"uploader_id"`
@@ -78,42 +77,46 @@ type SearchResponse struct {
 type FeaturedResponse struct {
 	Image Image `json:"image"`
 }
-type DerpibooruClient struct {
+
+type Client struct {
 	BaseURL string
+	APIKey  string
 	Client  *http.Client
 }
 
-func NewDerpibooruClient() *DerpibooruClient {
-	return &DerpibooruClient{
+// NewClient makes a client that uses the filter of the API key's account. The key may be empty.
+func NewClient(apiKey string) *Client {
+	return &Client{
 		BaseURL: "https://derpibooru.org/api/v1/json",
+		APIKey:  apiKey,
 		Client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
 	}
 }
 
-func (dbClient *DerpibooruClient) SearchImages(query string, page int, perPage int) (*SearchResponse, error) {
+func (c *Client) SearchImages(query string, page int, perPage int) (*SearchResponse, error) {
 	params := url.Values{}
 	params.Set("q", query)
 	params.Set("page", strconv.Itoa(page))
-	return dbClient.search(params, perPage)
+	return c.search(params, perPage)
 }
 
 // TrendingImages returns the best rated images of the last days, like "Trending" on the site's front page.
-func (dbClient *DerpibooruClient) TrendingImages(count int) (*SearchResponse, error) {
+func (c *Client) TrendingImages(count int) (*SearchResponse, error) {
 	params := url.Values{}
 	params.Set("q", "first_seen_at.gt:3 days ago, -mime_type:image/svg+xml")
 	params.Set("sf", "wilson_score")
 	params.Set("sd", "desc")
-	return dbClient.search(params, count)
+	return c.search(params, count)
 }
 
-func (dbClient *DerpibooruClient) search(params url.Values, perPage int) (*SearchResponse, error) {
-	u, err := url.Parse(dbClient.BaseURL + "/search")
+func (c *Client) search(params url.Values, perPage int) (*SearchResponse, error) {
+	u, err := url.Parse(c.BaseURL + "/search")
 	if err != nil {
 		return nil, fmt.Errorf("ERROR (client.search): failed to parse URL: %v", err)
 	}
-	params.Set("key", DB_API_KEY)
+	params.Set("key", c.APIKey)
 	params.Set("per_page", strconv.Itoa(perPage))
 	u.RawQuery = params.Encode()
 
@@ -122,9 +125,9 @@ func (dbClient *DerpibooruClient) search(params url.Values, perPage int) (*Searc
 		return nil, fmt.Errorf("failed to create request: %v", err)
 	}
 
-	request.Header.Set("User-Agent", USER_AGENT)
+	request.Header.Set("User-Agent", userAgent)
 
-	response, err := dbClient.Client.Do(request)
+	response, err := c.Client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("failed to make request: %v", err)
 	}
@@ -143,20 +146,20 @@ func (dbClient *DerpibooruClient) search(params url.Values, perPage int) (*Searc
 	return &searchResponse, nil
 }
 
-func (c *DerpibooruClient) getFeaturedImage() (*FeaturedResponse, error) {
+func (c *Client) FeaturedImage() (*FeaturedResponse, error) {
 	u, err := url.Parse(c.BaseURL + "/images/featured")
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse URL: %v", err)
 	}
 	params := url.Values{}
-	params.Set("key", DB_API_KEY)
+	params.Set("key", c.APIKey)
 	u.RawQuery = params.Encode()
 
 	request, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("ERROR: failed to create request: %v", err)
 	}
-	request.Header.Set("User-Agent", USER_AGENT)
+	request.Header.Set("User-Agent", userAgent)
 
 	response, err := c.Client.Do(request)
 	if err != nil {
